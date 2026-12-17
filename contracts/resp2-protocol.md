@@ -1,0 +1,41 @@
+# Hợp đồng TCP và RESP2 · v1
+
+Máy chủ mặc định `127.0.0.1:6379`, một DB số 0, mỗi kết nối có WATCH, hàng đợi MULTI và subscription riêng. Mặc định dùng mạng tin cậy cục bộ. Chưa có xác thực, TLS hay ACL. Không đặt dịch vụ trực tiếp lên Internet.
+
+## Framing
+
+Một request là `*<argc>\r\n` rồi đúng argc lần `$<n>\r\n<payload đúng n byte>\r\n`. Chỉ nhận mảng phẳng bulk string, không nhận inline, RESP3, null argument hoặc mảng lồng nhau. Số đếm là chữ số ASCII, tối đa 9 chữ số, 1 đến 256 đối số, tối đa 1 MiB mỗi bulk, tối đa 2 MiB mỗi frame. Tên lệnh và option dùng ASCII không phân biệt hoa thường. Key tối đa 1.024 byte. Payload nhị phân có thể chứa CRLF và NUL.
+
+```text
+*3\r\n$3\r\nSET\r\n$1\r\nk\r\n$3\r\na\r\n\r\n
++OK\r\n
+*2\r\n$3\r\nGET\r\n$1\r\nk\r\n
+$3\r\na\r\n\r\n
+```
+
+Duy trì bytearray, vị trí đọc, số đối số còn thiếu và độ dài bulk đang đợi. Không tiêu thụ bulk thiếu byte. Sao chép một lần khi trao payload hoàn chỉnh cho engine. Pipeline giữ thứ tự kể cả khi lỗi cú pháp lệnh. Frame hỏng trả `-ERR Protocol error` rồi ngắt sau các câu trả lời hợp lệ trước đó. EOF giữa frame bỏ phần thiếu. Hạn chế lượng xử lý mỗi lượt, chờ `drain` và chủ động nhường event loop.
+
+## Lệnh
+
+| Cú pháp | Phản hồi |
+|---|---|
+| `PING [message]`, `ECHO value`, `QUIT` | `+PONG` hoặc bulk, bulk, `+OK` rồi đóng |
+| `SET key value [EX s hoặc PX ms]` | `+OK` thay cả kiểu cũ, xóa TTL trừ khi đặt lại. Thời lượng phải dương |
+| `GET key` | bulk, `$-1` khi vắng, `-WRONGTYPE` cho document |
+| `DEL key [key …]`, `EXISTS key [key …]` | số nguyên. DEL chỉ đếm một lần mỗi key thực sự xóa |
+| `EXPIRE key s`, `PEXPIRE key ms` | 0 khi vắng, 1 khi đặt hoặc xóa ngay với thời gian không dương |
+| `TTL key`, `PTTL key` | -2 khi vắng, -1 khi không hẹn giờ, còn lại trả giây làm tròn gần nhất hoặc ms |
+| `DBSIZE`, `INFO [section]` | số key sống, bulk text CRLF. INFO trả toàn bộ nhóm chỉ số |
+| `SELECT 0`, `CLIENT SETINFO field value` | `+OK` cho khởi tạo client RESP2 |
+| `BGREWRITEAOF` | báo đã khởi chạy hoặc báo lỗi khi tắt AOF hoặc đang rewrite |
+| `FT.ADD`, `FT.DEL`, `FT.SEARCH`, `FT.SUGGEST` | [DSL riêng](search-query-dsl.md) |
+| `WATCH key …`, `UNWATCH`, `MULTI`, `DISCARD`, `EXEC` | `+OK`, khi đang xếp lệnh trả `+QUEUED`. EXEC trả mảng kết quả hoặc `*-1` nếu xung đột |
+| `SUBSCRIBE channel …`, `UNSUBSCRIBE [channel …]`, `PUBLISH channel message` | mảng theo RESP2 Pub/Sub hoặc số người nhận, không lưu bền |
+
+Lỗi cú pháp hay arity dùng `-ERR`, vượt ngân sách dùng `-OOM`, lỗi journal dùng `-MISCONF`, ghi vào bản sao dùng `-READONLY`. Validation phải xong trước thay đổi có hiệu lực. Lệnh đọc hợp lệ có thể kích hoạt lazy expiry. Lỗi từng lệnh không làm hỏng khung TCP tiếp theo.
+
+## Thứ tự và giao dịch
+
+Mỗi thay đổi đồng bộ trên loop bao gồm kiểm tra trạng thái, KV, LRU, index, đánh dấu WATCH và tạo hiệu ứng journal. Không có `await` giữa các bước này. EXEC kiểm tra cả hết hạn và eviction, chạy tuần tự không xen lệnh client khác và ghi hiệu ứng trong một bản ghi. WATCH phải phát hiện cả tạo rồi xóa key vắng. Lệnh không hỗ trợ hoặc sai arity khi xếp hàng làm EXEC trả EXECABORT. Lỗi lúc thực thi nằm ở đúng vị trí trong mảng, không rollback lệnh đã chạy. Giới hạn số lệnh, request và kích thước câu trả lời giao dịch. Giải phóng subscription và WATCH khi đóng socket. Pub/Sub giao tối đa một lần.
+
+Tương thích trong tập lệnh trên với `redis-cli -2` và `redis.Redis(protocol=2)`. Không cam kết tương thích binary AOF, module Redis Search hay toàn bộ Redis.

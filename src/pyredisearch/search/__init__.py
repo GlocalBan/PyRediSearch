@@ -1,0 +1,1 @@
+"""PyRediSearch search."""
