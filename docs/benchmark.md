@@ -46,7 +46,7 @@ Có nhiễu giữa các lần chạy. Lần đầu và hai lần sau có số l�
 - 20 client cùng đọc số dư ban đầu, mỗi client trừ 5 lần bằng WATCH và retry. Kết quả 100 về 0 cả trước lẫn sau replay, có ít nhất 19 lần xung đột.
 - Tập 50.000 tài liệu dùng 82.601.920 byte logic (78,78 MiB), RSS đỉnh tiến trình server 107.339.776 byte (102,37 MiB). RSS đỉnh trên Linux có thể chịu ảnh hưởng high-water mark của tiến trình cha khi fork. Chi phí logic của mỗi key là `128 + len(key) + len(body)` cộng `96 + 16 × len(term)` cho từng từ phân biệt của tài liệu. Đây là quy tắc hạch toán có thể tái lập. Để chặn RSS thực cần thêm giới hạn từ OS hoặc container và khoảng trống cho allocator, socket, index, snapshot và journal.
 - Bốn chu kỳ tạo rồi xóa 2.500 tài liệu đều trả key, từ, nhánh trie và byte logic về 0. `tracemalloc` ghi chênh lệch còn sống 1.847 byte ở cuối so với sau vòng đầu. Phép thử ngắn chưa chứng minh hoàn toàn không rò bộ nhớ. [Kết quả](memory.txt).
-- Docker Compose 2.26.1 chấp nhận cấu hình. Không truy cập được Docker daemon, nên chưa xác minh UID thực tế, healthcheck trong container và cổng kích thước image dưới 150.000.000 byte. Workflow CI có job kiểm riêng.
+- Docker Compose 2.26.1 chấp nhận cấu hình cục bộ. Trên GitHub Actions, job `container` của commit `7157ae3` chạy `docker compose up -d --build --wait`, nhận trạng thái Healthy qua PING và kiểm tra UID 10001 trong container. Trường `.Size` của `docker image inspect` trên runner `ubuntu-latest` là 43.136.664 byte, dưới ngưỡng 150.000.000 byte. Con số này phụ thuộc bản image nền và cách Docker lưu các lớp trên runner. Dùng lệnh trong README để đo lại trên máy đích.
 
 ## 5. Cách diễn giải số đo
 

@@ -91,7 +91,7 @@ docker image inspect pyredisearch:local --format '{{.Size}}'
 docker compose -f docker/compose.yaml down
 ```
 
-Dừng server chạy từ source trước khi dùng cổng 6379 cho Compose. Compose chạy node chính với UID 10001, root filesystem chỉ đọc và volume riêng cho `/data`. Dashboard chạy bên ngoài container. Cấu hình Compose đã được kiểm tra. Chưa đo kích thước hoặc chạy container trong môi trường tạo bản này.
+Dừng server chạy từ source trước khi dùng cổng 6379 cho Compose. Compose chạy node chính với UID 10001, root filesystem chỉ đọc và volume riêng cho `/data`. Dashboard chạy bên ngoài container. Job Docker trên GitHub Actions đã kiểm tra PING và UID thực tế. [Kích thước image đo trên runner](docs/benchmark.md#4-khôi-phục-bộ-nhớ-và-tính-đúng) là 43,14 MB.
 
 ## Đọc mã
 
@@ -104,7 +104,7 @@ Dừng server chạy từ source trước khi dùng cổng 6379 cho Compose. Com
 | Tại sao thứ tự kết quả thay đổi? | [DSL](contracts/search-query-dsl.md) · [Index](src/pyredisearch/search/index.py) |
 | Node đọc bị chậm được xử lý ra sao? | [Replication](contracts/replication.md) · [Mã đồng bộ](src/pyredisearch/server/replication.py) |
 
-Bản ZIP có thư mục source và một Git bundle đặt cạnh nó. Có thể làm việc ngay từ source. Nếu cần lịch sử các mốc, chạy `git clone pyredisearch.bundle pyredisearch-history` tại thư mục đã giải nén. Mỗi mốc PR tương ứng với một commit riêng. Tên mốc không biểu thị trạng thái pull request trên GitHub.
+Xem các thay đổi mới nhất trên nhánh `main`. Mỗi mốc PR trong lộ trình là một bước phát triển nội bộ.
 
 ## Danh tính và kiểm tra dữ liệu trước khi push
 
