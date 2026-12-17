@@ -5,6 +5,9 @@ import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 
+from pyredisearch.search.index import Index
+from pyredisearch.search.query import analyze
+
 
 class CommandError(ValueError):
     pass
@@ -45,6 +48,7 @@ class Node:
 
 class Store:
     def __init__(self, budget: int = 256 << 20, clock: Callable[[], int] = now_ms) -> None:
+        self.index = Index()
         self.clock = clock
         self.budget = budget
         self.root = Node(b"", Value(b""), 0)
@@ -57,6 +61,8 @@ class Store:
     def _remove(self, node: Node, *, track: bool) -> None:
         key = node.key
         node.unlink()
+        if node.value.doc:
+            self.index.remove(key)
         del self.nodes[key]
         self.used -= node.cost
         if node.value.until:
@@ -128,7 +134,10 @@ class Store:
         return True
 
     def put(self, key: bytes, value: Value, *, replay: bool = False) -> None:
+        terms = analyze(value.data) if value.doc else None
         cost = 128 + len(key) + len(value.data)
+        if terms:
+            cost += sum(96 + 16 * len(word) for word in terms)
         if cost > self.budget and not replay:
             raise CommandError("OOM value exceeds maxmemory")
         if (old := self.nodes.get(key)) is not None:
@@ -143,6 +152,8 @@ class Store:
         node = Node(key, value, cost)
         node.append_to(self.root)
         self.nodes[key] = node
+        if terms:
+            self.index.add(key, terms)
         self.used += cost
         self._timer(node)
         self.invalidate(key)

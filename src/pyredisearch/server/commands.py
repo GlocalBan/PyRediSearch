@@ -3,7 +3,8 @@
 from dataclasses import dataclass
 
 from pyredisearch.persistence.journal import Journal
-from pyredisearch.protocol.resp import OK, PONG, Request, bulk, error, integer
+from pyredisearch.protocol.resp import OK, PONG, Request, array, bulk, error, integer
+from pyredisearch.search.query import SearchError
 from pyredisearch.storage.store import CommandError, Store, Value
 
 WRONG_TYPE = "WRONGTYPE operation against a key holding the wrong kind of value"
@@ -17,6 +18,10 @@ ARITIES = {
     b"QUIT": (0, 0),
     b"SELECT": (1, 1),
     b"CLIENT": (3, 3),
+    b"FT.ADD": (2, 4),
+    b"FT.DEL": (1, 1),
+    b"FT.SEARCH": (1, 5),
+    b"FT.SUGGEST": (1, 2),
     b"SET": (2, 4),
     b"GET": (1, 1),
     b"DEL": (1, 255),
@@ -29,7 +34,7 @@ ARITIES = {
     b"BGREWRITEAOF": (0, 0),
     b"INFO": (0, 1),
 }
-WRITES = {b"SET", b"EXPIRE", b"PEXPIRE", b"DEL"}
+WRITES = {b"FT.ADD", b"FT.DEL", b"SET", b"EXPIRE", b"PEXPIRE", b"DEL"}
 
 
 def number(raw: bytes) -> int:
@@ -82,6 +87,8 @@ class Database:
             "evicted_keys": s.evicted,
             "expired_keys": s.expired,
             "keys": len(s.nodes),
+            "documents": len(s.index.docs),
+            "terms": len(s.index.postings),
             "aof_enabled": int(self.journal is not None),
             "aof_pending_bytes": self.journal.pending if self.journal else 0,
             "aof_rewrite_status": self.journal.rewrite_status if self.journal else "off",
@@ -96,8 +103,27 @@ class Database:
         try:
             validate(cmd, args)
             return self.run(client, cmd, args)
-        except CommandError as exc:
+        except (CommandError, SearchError) as exc:
             return error(str(exc))
+
+    def search(self, args: Request) -> bytes:
+        self.store.expire_due()
+        options = args[1:]
+        scores = bool(options and options[0].upper() == b"WITHSCORES")
+        if scores:
+            options = options[1:]
+        offset, count = 0, 10
+        if options:
+            if len(options) != 3 or options[0].upper() != b"LIMIT":
+                raise CommandError(SYNTAX)
+            offset, count = number(options[1]), number(options[2])
+        total, hits = self.store.index.search(args[0], offset, count)
+        result = [integer(total)]
+        for key, score in hits:
+            result.append(bulk(key))
+            if scores:
+                result.append(bulk(format(score, ".15g").encode()))
+        return array(result)
 
     def run(self, client: Session, cmd: bytes, args: Request) -> bytes:
         s = self.store
@@ -124,13 +150,24 @@ class Database:
             case b"DBSIZE":
                 s.expire_due()
                 return integer(len(s.nodes))
-            case b"SET":
+            case b"FT.SEARCH":
+                return self.search(args)
+            case b"FT.SUGGEST":
+                s.expire_due()
+                count = number(args[1]) if len(args) == 2 else 10
+                return array(map(bulk, s.index.trie.suggest(args[0], count)))
+            case b"FT.DEL":
+                value = s.get(args[0])
+                if value and not value.doc:
+                    raise CommandError(WRONG_TYPE)
+                return integer(int(s.delete(args[0])))
+            case b"SET" | b"FT.ADD":
                 if len(args) not in (2, 4):
                     raise CommandError(SYNTAX)
                 until = self.deadline(args[3], args[2].upper()) if len(args) == 4 else 0
                 if len(args) == 4 and number(args[3]) <= 0:
                     raise CommandError("ERR invalid expire time")
-                s.put(args[0], Value(args[1], False, until))
+                s.put(args[0], Value(args[1], cmd == b"FT.ADD", until))
                 return OK
             case b"GET":
                 value = s.get(args[0], touch=True)
