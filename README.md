@@ -105,3 +105,15 @@ Dừng server chạy từ source trước khi dùng cổng 6379 cho Compose. Com
 | Node đọc bị chậm được xử lý ra sao? | [Replication](contracts/replication.md) · [Mã đồng bộ](src/pyredisearch/server/replication.py) |
 
 Bản ZIP có thư mục source và một Git bundle đặt cạnh nó. Có thể làm việc ngay từ source. Nếu cần lịch sử các mốc, chạy `git clone pyredisearch.bundle pyredisearch-history` tại thư mục đã giải nén. Mỗi mốc PR tương ứng với một commit riêng. Tên mốc không biểu thị trạng thái pull request trên GitHub.
+
+## Danh tính và kiểm tra dữ liệu trước khi push
+
+Trong bản clone Git, thiết lập ở phạm vi repo. Mỗi bản clone mới cần cài hook một lần vì Git không tự bật mã thực thi từ kho vừa tải.
+
+```bash
+python3.13 tools/privacy.py install
+git project-commit -m "Describe the reviewed change"
+python3.13 tools/privacy.py audit
+```
+
+Lệnh cài đặt chỉ thay cấu hình trong repo này. Hook kiểm tra author, committer, múi giờ UTC, nội dung đã stage, thông điệp và toàn bộ lịch sử sắp đẩy lên main. Tệp nhị phân không nhận diện hoặc ảnh chưa được duyệt bằng SHA-256 sẽ bị chặn. Khi audit báo lỗi, dùng mã blob cục bộ để rà soát, tránh dán nội dung riêng tư vào log. Công cụ nhận diện một số mẫu thông tin nhạy cảm. Cần đọc lại nội dung tự do, tên riêng và ảnh trước khi công bố. CI bổ sung kiểm tra sau khi nhận commit.

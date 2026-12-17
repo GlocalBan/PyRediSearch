@@ -8,3 +8,7 @@ Python 3.13+, runtime lõi chỉ standard library. Tách dashboard và dependenc
 4. Git cấp 1 dùng status, diff, add đường dẫn đã xem, commit cục bộ theo bước. Chỉ thêm remote và đẩy commit khi chủ dự án đã chỉ định đích. Không sửa lịch sử, force push, ghi secret hoặc đưa cache và AOF vào git.
 5. Chạy `uv sync --locked --all-groups`, `uv run ruff format --check .`, `uv run ruff check .`, `uv run mypy --strict` và `uv run pytest -q`. Runtime cần kiểm qua TCP thật. Không công bố đạt NFR nếu chưa có lệnh chạy, cấu hình và số liệu.
 6. Tách thao tác thay đổi và lượt kiểm tra độc lập theo prompt. Bàn giao bằng phạm vi, bằng chứng, rủi ro, bước tiếp theo. Các PR trong tài liệu là mốc công việc nội bộ.
+
+## Kiểm tra trước khi công bố
+
+Thiết lập hook của bản clone bằng `python3.13 tools/privacy.py install`. Chỉ dùng danh tính dự án và UTC qua `git project-commit`. Không thêm thông tin nhận dạng, token, tệp cục bộ hoặc thông tin liên hệ của tác giả vào nội dung hay tiêu đề commit. Chạy `python3.13 tools/privacy.py audit` trước khi push. Kiểm tra trực tiếp diff và ảnh. Không bỏ qua hook. Dùng branch main của repo dự án. Chỉ công bố các thay đổi đã được chủ dự án cho phép.
