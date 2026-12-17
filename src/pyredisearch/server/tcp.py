@@ -1,0 +1,84 @@
+import asyncio
+import logging
+from contextlib import suppress
+
+from pyredisearch.protocol.resp import Parser, ProtocolError, error
+from pyredisearch.server.commands import Database, Session
+
+MAX_CLIENTS = 512
+BATCH = 32
+MAX_REPLY = 256 * 1024
+
+
+class Server:
+    def __init__(self, db: Database) -> None:
+        self.db = db
+        self.clients: dict[asyncio.Task[None], asyncio.StreamWriter] = {}
+        self.listener: asyncio.Server | None = None
+
+    async def start(self, host: str = "127.0.0.1", port: int = 0) -> int:
+        self.listener = await asyncio.start_server(self.accept, host, port, limit=65536)
+        return int(self.listener.sockets[0].getsockname()[1])
+
+    def accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if len(self.clients) >= MAX_CLIENTS:
+            writer.close()
+            return
+        task = asyncio.create_task(self.handle(reader, writer))
+        self.clients[task] = writer
+        task.add_done_callback(self.done)
+
+    def done(self, task: asyncio.Task[None]) -> None:
+        self.clients.pop(task, None)
+        if not task.cancelled() and (exc := task.exception()):
+            logging.error("TCP handler failed", exc_info=exc)
+
+    async def close(self) -> None:
+        if self.listener:
+            self.listener.close()
+        for writer in self.clients.values():
+            writer.close()
+        if self.clients:
+            await asyncio.gather(*tuple(self.clients), return_exceptions=True)
+        if self.listener:
+            await self.listener.wait_closed()
+
+    async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        parser = Parser()
+        client = Session()
+        try:
+            while not client.closing:
+                async with asyncio.timeout(120):
+                    chunk = await reader.read(65536)
+                if not chunk:
+                    break
+                parser.feed(chunk)
+                while not client.closing:
+                    out = bytearray()
+                    incomplete = False
+                    try:
+                        for _ in range(BATCH):
+                            request = parser.pop()
+                            if request is None:
+                                incomplete = True
+                                break
+                            out.extend(self.db.execute(client, request))
+                            if client.closing or len(out) >= MAX_REPLY:
+                                break
+                    except ProtocolError:
+                        out.extend(error("ERR Protocol error"))
+                        client.closing = True
+                    if out:
+                        writer.write(out)
+                        async with asyncio.timeout(10):
+                            await writer.drain()
+                    if incomplete:
+                        break
+                    await asyncio.sleep(0)
+        except (ConnectionError, TimeoutError):
+            pass
+        finally:
+            writer.close()
+            with suppress(ConnectionError, TimeoutError):
+                async with asyncio.timeout(2):
+                    await writer.wait_closed()
