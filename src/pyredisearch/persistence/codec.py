@@ -1,0 +1,67 @@
+"""Portable, checksummed effect frames shared by journal and replica transport."""
+
+import struct
+import zlib
+
+from pyredisearch.protocol.resp import MAX_BULK
+from pyredisearch.storage.store import Effects, Value
+
+MAGIC = b"PYRAOF\x01\n"
+HEADER = struct.Struct("!III")
+OP = struct.Struct("!BIIQ")
+MAX_RECORD = 64 << 20
+MASK = 0xFFFFFFFF
+
+
+class CorruptLog(ValueError):
+    pass
+
+
+def encode(effects: Effects) -> bytes:
+    out = bytearray()
+    for key, value in effects:
+        if value is None:
+            out.extend(OP.pack(0, len(key), 0, 0))
+        else:
+            out.extend(OP.pack(2 if value.doc else 1, len(key), len(value.data), value.until))
+        out.extend(key)
+        if value is not None:
+            out.extend(value.data)
+    n = len(out)
+    if not 0 < n <= MAX_RECORD:
+        raise ValueError("invalid record size")
+    return HEADER.pack(n, n ^ MASK, zlib.crc32(out)) + out
+
+
+def unpack_header(raw: bytes) -> tuple[int, int]:
+    n, inverse, crc = HEADER.unpack(raw)
+    if not 0 < n <= MAX_RECORD or inverse != n ^ MASK:
+        raise CorruptLog("invalid frame header")
+    return n, crc
+
+
+def decode(payload: bytes, crc: int) -> Effects:
+    if not payload or zlib.crc32(payload) != crc:
+        raise CorruptLog("CRC mismatch")
+    effects: list[tuple[bytes, Value | None]] = []
+    pos = 0
+    while pos < len(payload):
+        if len(payload) - pos < OP.size:
+            raise CorruptLog("incomplete effect")
+        kind, size, length, deadline = OP.unpack_from(payload, pos)
+        pos += OP.size
+        if (
+            kind > 2
+            or size > 1024
+            or length > MAX_BULK
+            or deadline >= 1 << 63
+            or (kind == 0 and (length or deadline))
+            or pos + size + length > len(payload)
+        ):
+            raise CorruptLog("invalid effect")
+        key = payload[pos : pos + size]
+        pos += size
+        value = Value(payload[pos : pos + length], kind == 2, deadline) if kind else None
+        effects.append((key, value))
+        pos += length
+    return tuple(effects)

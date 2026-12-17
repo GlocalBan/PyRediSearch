@@ -18,6 +18,8 @@ class Server:
         self.listener: asyncio.Server | None = None
 
     async def start(self, host: str = "127.0.0.1", port: int = 0) -> int:
+        if self.db.journal:
+            await self.db.journal.start(self.db.store)
         self.listener = await asyncio.start_server(self.accept, host, port, limit=65536)
         self.timer = asyncio.create_task(self.expire())
         return int(self.listener.sockets[0].getsockname()[1])
@@ -52,10 +54,13 @@ class Server:
         if self.timer:
             self.timer.cancel()
             await asyncio.gather(self.timer, return_exceptions=True)
+        if self.db.journal:
+            await self.db.journal.close()
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         parser = Parser()
         client = Session()
+        log = self.db.journal
         try:
             while not client.closing:
                 async with asyncio.timeout(120):
@@ -66,18 +71,37 @@ class Server:
                 while not client.closing:
                     out = bytearray()
                     incomplete = False
+                    needs_barrier = False
                     try:
                         for _ in range(BATCH):
                             request = parser.pop()
                             if request is None:
                                 incomplete = True
                                 break
+                            if log and request[0].upper() not in (
+                                b"PING",
+                                b"ECHO",
+                                b"QUIT",
+                                b"INFO",
+                            ):
+                                needs_barrier = True
+                                while log.full and not log.failed:
+                                    await log.barrier()
+                                if log.failed:
+                                    client.closing = True
+                                    break
                             out.extend(self.db.execute(client, request))
-                            self.db.store.changes.clear()
+                            if self.db.store.changes:
+                                changes = self.db.store.take_changes()
+                                if log:
+                                    log.submit(changes)
                             if client.closing or len(out) >= MAX_REPLY:
                                 break
                     except ProtocolError:
                         out.extend(error("ERR Protocol error"))
+                        client.closing = True
+                    if log and needs_barrier and not await log.barrier():
+                        out = bytearray(error("MISCONF journal failed, restart required"))
                         client.closing = True
                     if out:
                         writer.write(out)

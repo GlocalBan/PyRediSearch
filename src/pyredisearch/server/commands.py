@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 
+from pyredisearch.persistence.journal import Journal
 from pyredisearch.protocol.resp import OK, PONG, Request, bulk, error, integer
 from pyredisearch.storage.store import CommandError, Store, Value
 
@@ -25,6 +26,7 @@ ARITIES = {
     b"TTL": (1, 1),
     b"PTTL": (1, 1),
     b"DBSIZE": (0, 0),
+    b"BGREWRITEAOF": (0, 0),
     b"INFO": (0, 1),
 }
 WRITES = {b"SET", b"EXPIRE", b"PEXPIRE", b"DEL"}
@@ -57,7 +59,8 @@ class Session:
 
 
 class Database:
-    def __init__(self, store: Store | None = None) -> None:
+    def __init__(self, store: Store | None = None, journal: Journal | None = None) -> None:
+        self.journal = journal
         self.store = store or Store()
         self.commands = 0
 
@@ -79,6 +82,11 @@ class Database:
             "evicted_keys": s.evicted,
             "expired_keys": s.expired,
             "keys": len(s.nodes),
+            "aof_enabled": int(self.journal is not None),
+            "aof_pending_bytes": self.journal.pending if self.journal else 0,
+            "aof_rewrite_status": self.journal.rewrite_status if self.journal else "off",
+            "aof_fsync": self.journal.policy if self.journal else "off",
+            "aof_failed": int(bool(self.journal and self.journal.failed)),
         }
         return bulk("".join(f"{k}:{v}\r\n" for k, v in metrics.items()).encode())
 
@@ -103,6 +111,14 @@ class Database:
                 return OK
             case b"SELECT" if args[0] == b"0":
                 return OK
+            case b"BGREWRITEAOF":
+                if not self.journal:
+                    raise CommandError("ERR AOF disabled")
+                if self.journal.rewrite and not self.journal.rewrite.done():
+                    raise CommandError("ERR rewrite in progress")
+                s.expire_due()
+                self.journal.compact(tuple(s.items()))
+                return b"+Background append only file rewriting started\r\n"
             case b"INFO":
                 return self.info()
             case b"DBSIZE":
