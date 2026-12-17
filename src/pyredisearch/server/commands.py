@@ -6,6 +6,7 @@ from pyredisearch.observability.metrics import Metrics
 from pyredisearch.persistence.journal import Journal
 from pyredisearch.protocol.resp import NULL_ARRAY, OK, PONG, Request, array, bulk, error, integer
 from pyredisearch.search.query import SearchError
+from pyredisearch.server.replication import Replication
 from pyredisearch.server.sessions import Session, Sessions
 from pyredisearch.storage.store import CommandError, Store, Value
 
@@ -15,6 +16,8 @@ SYNTAX = "ERR syntax error"
 
 # Counts exclude the command name. Key lengths are checked before any mutation.
 ARITIES = {
+    b"REPLICAOF": (2, 2),
+    b"CONFIG": (2, 2),
     b"PING": (0, 1),
     b"ECHO": (1, 1),
     b"QUIT": (0, 0),
@@ -71,6 +74,7 @@ def validate(cmd: bytes, args: Request) -> None:
 
 
 TX_EXCLUDED = {
+    b"REPLICAOF",
     b"WATCH",
     b"UNWATCH",
     b"MULTI",
@@ -90,6 +94,7 @@ class Database:
         self.sessions = Sessions()
         self.store.invalidate = self.sessions.invalidate
         self.metrics = Metrics()
+        self.replication = Replication(self)
 
     def deadline(self, duration: bytes, unit: bytes) -> int:
         if unit not in (b"EX", b"PX"):
@@ -104,6 +109,11 @@ class Database:
         s = self.store
         metrics = {
             **self.metrics.summary(),
+            "role": "replica" if self.replication.task else "master",
+            "connected_replicas": len(self.replication.feeds),
+            "replica_link_up": int(self.replication.online),
+            "replica_full_syncs": self.replication.syncs,
+            "replica_deltas": self.replication.deltas,
             "watched_keys": len(self.sessions.watches),
             "pubsub_channels": len(self.sessions.subscribers),
             "total_commands_processed": self.commands,
@@ -128,6 +138,26 @@ class Database:
         cmd, args = request[0].upper(), request[1:]
         try:
             validate(cmd, args)
+            if self.replication.task:
+                if cmd in WRITES or cmd in {
+                    b"EXEC",
+                    b"WATCH",
+                    b"MULTI",
+                    b"BGREWRITEAOF",
+                    b"REPLICAOF",
+                }:
+                    raise CommandError("READONLY replica")
+                if not self.replication.online and cmd not in {
+                    b"CLIENT",
+                    b"SELECT",
+                    b"PING",
+                    b"ECHO",
+                    b"INFO",
+                    b"QUIT",
+                    b"DISCARD",
+                    b"UNWATCH",
+                }:
+                    raise CommandError("MASTERDOWN full synchronization required")
             if client.channels and cmd not in {b"PING", b"QUIT", b"SUBSCRIBE", b"UNSUBSCRIBE"}:
                 raise CommandError("ERR command unavailable in subscription mode")
             if client.queued is not None and cmd not in (b"EXEC", b"DISCARD"):
@@ -187,6 +217,15 @@ class Database:
     def run(self, client: Session, cmd: bytes, args: Request) -> bytes:
         s = self.store
         match cmd:
+            case b"REPLICAOF":
+                if args[0] != b"127.0.0.1":
+                    raise CommandError("ERR runtime REPLICAOF only permits loopback")
+                self.replication.follow("127.0.0.1", number(args[1]))
+                return OK
+            case b"CONFIG" if args[0].upper() == b"GET":
+                options = {b"appendonly": b"yes" if self.journal else b"no", b"save": b""}
+                key = args[1].lower()
+                return array((bulk(key), bulk(options[key]))) if key in options else array(())
             case b"WATCH":
                 for key in args:
                     s.get(key)

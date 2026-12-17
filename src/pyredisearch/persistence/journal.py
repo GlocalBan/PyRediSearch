@@ -38,12 +38,13 @@ class Journal:
     def full(self) -> bool:
         return self.queue.full() or self.pending >= MAX_PENDING
 
-    def submit(self, effects: Effects) -> None:
+    def submit(self, effects: Effects) -> bytes:
         frame = encode(effects)
         ticket: Ticket = asyncio.get_running_loop().create_future()
         self.queue.put_nowait((frame, ticket))
         self.pending += len(frame)
         self.tail = ticket
+        return frame
 
     async def barrier(self) -> bool:
         ticket = self.tail

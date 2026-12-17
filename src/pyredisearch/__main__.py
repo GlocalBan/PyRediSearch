@@ -13,9 +13,11 @@ async def serve(args: argparse.Namespace) -> None:
     stop = asyncio.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         asyncio.get_running_loop().add_signal_handler(sig, stop.set)
-    journal = None if args.no_aof else Journal(args.aof, args.fsync)
+    journal = None if args.no_aof or args.replicaof else Journal(args.aof, args.fsync)
     server = Server(Database(Store(args.maxmemory), journal))
     port = await server.start(args.host, args.port)
+    if args.replicaof:
+        server.db.replication.follow(args.replicaof[0], int(args.replicaof[1]))
     print(f"READY {args.host} {port}", flush=True)
     try:
         await stop.wait()
@@ -31,7 +33,20 @@ def main() -> None:
     parser.add_argument("--aof", type=Path, default=Path("data/appendonly.aof"))
     parser.add_argument("--no-aof", action="store_true")
     parser.add_argument("--fsync", choices=["always", "everysec", "no"], default="everysec")
+    parser.add_argument(
+        "--replicaof",
+        nargs=2,
+        metavar=("HOST", "PORT"),
+        help="Read-only, full resync on reconnect, no local AOF",
+    )
     args = parser.parse_args()
+    if args.replicaof and (
+        not args.replicaof[1].isascii()
+        or not args.replicaof[1].isdigit()
+        or len(args.replicaof[1]) > 5
+        or not 1 <= int(args.replicaof[1]) <= 65535
+    ):
+        parser.error("invalid upstream port")
     if args.maxmemory <= 0:
         parser.error("maxmemory must be positive")
     asyncio.run(serve(args))

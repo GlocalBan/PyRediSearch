@@ -2,6 +2,7 @@ import asyncio
 import logging
 from contextlib import suppress
 
+from pyredisearch.persistence.codec import encode
 from pyredisearch.protocol.resp import Parser, ProtocolError, error
 from pyredisearch.server.commands import Database
 from pyredisearch.server.sessions import Session
@@ -56,6 +57,7 @@ class Server:
         if self.timer:
             self.timer.cancel()
             await asyncio.gather(self.timer, return_exceptions=True)
+        await self.db.replication.close()
         if self.db.journal:
             await self.db.journal.close()
 
@@ -63,6 +65,7 @@ class Server:
         parser = Parser()
         client = Session(writer)
         log = self.db.journal
+        first = True
         try:
             while not client.closing:
                 async with asyncio.timeout(None if client.channels else 120):
@@ -80,6 +83,10 @@ class Server:
                             if request is None:
                                 incomplete = True
                                 break
+                            if first and request == (b"PY.SYNC",):
+                                await self.db.replication.stream(reader, writer)
+                                return
+                            first = False
                             if log and request[0].upper() not in (
                                 b"PING",
                                 b"ECHO",
@@ -95,8 +102,11 @@ class Server:
                             out.extend(self.db.execute(client, request))
                             if self.db.store.changes:
                                 changes = self.db.store.take_changes()
-                                if log:
-                                    log.submit(changes)
+                                frame = log.submit(changes) if log else b""
+                                if self.db.replication.feeds:
+                                    frame = frame or encode(changes)
+                                    for feed in self.db.replication.feeds:
+                                        feed.send(frame, log.tail if log else None)
                             if client.closing or len(out) >= MAX_REPLY:
                                 break
                     except ProtocolError:
