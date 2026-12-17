@@ -78,6 +78,14 @@ class Parser:
 
     def pop(self) -> Request | None:
         if not self.remaining:
+            # redis-cli --pipe sends an empty CRLF before its final ECHO.
+            while self.pos < len(self.buf) and self.buf[self.pos] == 13:
+                if len(self.buf) == self.pos + 1:
+                    return None
+                if self.buf[self.pos + 1] != 10:
+                    raise ProtocolError
+                self.pos += 2
+                self.start = self.pos
             count = self._length(42)  # '*'
             if count is None:
                 return None

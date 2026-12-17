@@ -15,6 +15,13 @@ def chunks(wire: bytes, width: int) -> list[Request]:
     return result
 
 
+def test_cli_pipe_terminator() -> None:
+    cmds = [(b"PING",), (b"ECHO", b"01234567890123456789")]
+    assert chunks(b"\r\n".join(map(encode, cmds)), 1) == cmds
+    with pytest.raises(ProtocolError):
+        chunks(b"\r!", 1)
+
+
 def test_one_byte_and_sticky_packets() -> None:
     commands = [(b"SET", b"x", b"\r\n\x00"), (b"PING",), (b"ECHO", b"")]
     wire = b"".join(map(encode, commands))
