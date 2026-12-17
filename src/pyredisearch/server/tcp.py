@@ -3,7 +3,8 @@ import logging
 from contextlib import suppress
 
 from pyredisearch.protocol.resp import Parser, ProtocolError, error
-from pyredisearch.server.commands import Database, Session
+from pyredisearch.server.commands import Database
+from pyredisearch.server.sessions import Session
 
 MAX_CLIENTS = 512
 BATCH = 32
@@ -28,6 +29,7 @@ class Server:
         while True:
             await asyncio.sleep(0.05)
             self.db.store.expire_due(128)
+            self.db.metrics.update(self.db.commands)
 
     def accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         if len(self.clients) >= MAX_CLIENTS:
@@ -59,11 +61,11 @@ class Server:
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         parser = Parser()
-        client = Session()
+        client = Session(writer)
         log = self.db.journal
         try:
             while not client.closing:
-                async with asyncio.timeout(120):
+                async with asyncio.timeout(None if client.channels else 120):
                     chunk = await reader.read(65536)
                 if not chunk:
                     break
@@ -113,6 +115,7 @@ class Server:
         except (ConnectionError, TimeoutError):
             pass
         finally:
+            self.db.sessions.disconnect(client)
             writer.close()
             with suppress(ConnectionError, TimeoutError):
                 async with asyncio.timeout(2):

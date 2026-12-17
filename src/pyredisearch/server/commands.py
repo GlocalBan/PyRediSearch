@@ -1,10 +1,12 @@
 """Synchronous validation and execution. Replies are already RESP encoded."""
 
-from dataclasses import dataclass
+import time
 
+from pyredisearch.observability.metrics import Metrics
 from pyredisearch.persistence.journal import Journal
-from pyredisearch.protocol.resp import OK, PONG, Request, array, bulk, error, integer
+from pyredisearch.protocol.resp import NULL_ARRAY, OK, PONG, Request, array, bulk, error, integer
 from pyredisearch.search.query import SearchError
+from pyredisearch.server.sessions import Session, Sessions
 from pyredisearch.storage.store import CommandError, Store, Value
 
 WRONG_TYPE = "WRONGTYPE operation against a key holding the wrong kind of value"
@@ -33,6 +35,14 @@ ARITIES = {
     b"DBSIZE": (0, 0),
     b"BGREWRITEAOF": (0, 0),
     b"INFO": (0, 1),
+    b"WATCH": (1, 255),
+    b"UNWATCH": (0, 0),
+    b"MULTI": (0, 0),
+    b"EXEC": (0, 0),
+    b"DISCARD": (0, 0),
+    b"PUBLISH": (2, 2),
+    b"SUBSCRIBE": (1, 255),
+    b"UNSUBSCRIBE": (0, 255),
 }
 WRITES = {b"FT.ADD", b"FT.DEL", b"SET", b"EXPIRE", b"PEXPIRE", b"DEL"}
 
@@ -52,15 +62,24 @@ def validate(cmd: bytes, args: Request) -> None:
         raise CommandError("ERR unknown command")
     if not bounds[0] <= len(args) <= bounds[1]:
         raise CommandError(ARITY)
-    if cmd in WRITES | {b"GET", b"EXISTS", b"TTL", b"PTTL"}:
-        keys = args if cmd in {b"DEL", b"EXISTS"} else args[:1]
+    if cmd in {b"SET", b"FT.ADD"} and len(args) == 3:
+        raise CommandError(ARITY)
+    if cmd in WRITES | {b"WATCH", b"GET", b"EXISTS", b"TTL", b"PTTL"}:
+        keys = args if cmd in {b"DEL", b"EXISTS", b"WATCH"} else args[:1]
         if any(len(key) > 1024 for key in keys):
             raise CommandError("ERR key too long")
 
 
-@dataclass(slots=True, eq=False)
-class Session:
-    closing: bool = False
+TX_EXCLUDED = {
+    b"WATCH",
+    b"UNWATCH",
+    b"MULTI",
+    b"QUIT",
+    b"BGREWRITEAOF",
+    b"PUBLISH",
+    b"SUBSCRIBE",
+    b"UNSUBSCRIBE",
+}
 
 
 class Database:
@@ -68,6 +87,9 @@ class Database:
         self.journal = journal
         self.store = store or Store()
         self.commands = 0
+        self.sessions = Sessions()
+        self.store.invalidate = self.sessions.invalidate
+        self.metrics = Metrics()
 
     def deadline(self, duration: bytes, unit: bytes) -> int:
         if unit not in (b"EX", b"PX"):
@@ -81,6 +103,9 @@ class Database:
     def info(self) -> bytes:
         s = self.store
         metrics = {
+            **self.metrics.summary(),
+            "watched_keys": len(self.sessions.watches),
+            "pubsub_channels": len(self.sessions.subscribers),
             "total_commands_processed": self.commands,
             "used_memory": s.used,
             "maxmemory": s.budget,
@@ -98,13 +123,47 @@ class Database:
         return bulk("".join(f"{k}:{v}\r\n" for k, v in metrics.items()).encode())
 
     def execute(self, client: Session, request: Request) -> bytes:
+        start = time.perf_counter_ns()
         self.commands += 1
         cmd, args = request[0].upper(), request[1:]
         try:
             validate(cmd, args)
+            if client.channels and cmd not in {b"PING", b"QUIT", b"SUBSCRIBE", b"UNSUBSCRIBE"}:
+                raise CommandError("ERR command unavailable in subscription mode")
+            if client.queued is not None and cmd not in (b"EXEC", b"DISCARD"):
+                if cmd in TX_EXCLUDED:
+                    raise CommandError("ERR command unavailable in MULTI")
+                return client.queue(cmd, args)
             return self.run(client, cmd, args)
         except (CommandError, SearchError) as exc:
+            if client.queued is not None:
+                client.invalid = True
             return error(str(exc))
+        finally:
+            self.metrics.latencies.append(time.perf_counter_ns() - start)
+
+    def transaction(self, client: Session, cmd: bytes) -> bytes:
+        queued = client.queued
+        if queued is None:
+            raise CommandError("ERR EXEC or DISCARD without MULTI")
+        try:
+            if cmd == b"DISCARD":
+                return OK
+            if client.invalid:
+                return error("EXECABORT transaction discarded")
+            for key in client.watched:
+                self.store.get(key)
+            if client.dirty:
+                return NULL_ARRAY
+            output = []
+            for action, args in queued:
+                try:
+                    output.append(self.run(client, action, args))
+                except (CommandError, SearchError) as exc:
+                    output.append(error(str(exc)))
+            return array(output)
+        finally:
+            self.sessions.reset(client)
 
     def search(self, args: Request) -> bytes:
         self.store.expire_due()
@@ -128,6 +187,25 @@ class Database:
     def run(self, client: Session, cmd: bytes, args: Request) -> bytes:
         s = self.store
         match cmd:
+            case b"WATCH":
+                for key in args:
+                    s.get(key)
+                self.sessions.watch(client, args)
+                return OK
+            case b"UNWATCH":
+                self.sessions.reset(client)
+                return OK
+            case b"MULTI":
+                client.queued = []
+                return OK
+            case b"DISCARD" | b"EXEC":
+                return self.transaction(client, cmd)
+            case b"SUBSCRIBE" | b"UNSUBSCRIBE":
+                return self.sessions.subscription(client, cmd, args)
+            case b"PUBLISH":
+                return self.sessions.publish(args[0], args[1])
+            case b"PING" if client.channels:
+                return array((bulk(b"pong"), bulk(args[0] if args else b"")))
             case b"PING" | b"ECHO":
                 return bulk(args[0]) if args else PONG
             case b"QUIT":
