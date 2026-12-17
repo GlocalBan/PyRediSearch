@@ -10,6 +10,7 @@ pyredisearch = "pyredisearch.__main__:main"
 
 [dependency-groups]
 dev = [
+    {include-group = "dashboard"},
     "hypothesis>=6.130",
     "pytest>=8.3",
     "pytest-asyncio>=1.0",
@@ -17,7 +18,7 @@ dev = [
     "ruff>=0.11",
     "mypy>=1.16",
 ]
-dashboard = ["fastapi>=0.116", "uvicorn>=0.35", "httpx>=0.28"]
+dashboard = ["redis>=6.2,<8", "fastapi>=0.116", "uvicorn>=0.35", "httpx>=0.28"]
 
 [build-system]
 requires = ["uv_build>=0.9,<0.14"]
@@ -34,7 +35,7 @@ ignore = ["RUF001", "RUF002", "RUF003"]
 [tool.mypy]
 python_version = "3.13"
 strict = true
-files = ["src", "tests", "benchmarks"]
+files = ["src", "tests", "benchmarks", "dashboard"]
 explicit_package_bases = true
 mypy_path = "src"
 
@@ -42,5 +43,6 @@ mypy_path = "src"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+pythonpath = ["."]
 addopts = "-ra --strict-markers"
 markers = ["chaos: external process recovery or contention proof"]

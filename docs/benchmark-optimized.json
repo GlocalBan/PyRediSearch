@@ -1,0 +1,153 @@
+{
+  "python": "3.13.5",
+  "os": "Linux",
+  "arch": "x86_64",
+  "visible_cpus": 9,
+  "fsync": "everysec",
+  "kv": [
+    {
+      "clients": 50,
+      "pipeline": 1,
+      "batches": 51200,
+      "ops": 51200,
+      "ops_s": 12674,
+      "p50_ms": 3.735,
+      "p95_ms": 6.4545,
+      "p99_ms": 8.7658,
+      "peak_rss_bytes": 25841664,
+      "run": 1
+    },
+    {
+      "clients": 50,
+      "pipeline": 4,
+      "batches": 12800,
+      "ops": 51200,
+      "ops_s": 30197,
+      "p50_ms": 6.2218,
+      "p95_ms": 9.549,
+      "p99_ms": 13.6418,
+      "peak_rss_bytes": 30617600,
+      "run": 1
+    },
+    {
+      "clients": 50,
+      "pipeline": 16,
+      "batches": 3200,
+      "ops": 51200,
+      "ops_s": 47919,
+      "p50_ms": 15.9299,
+      "p95_ms": 22.3848,
+      "p99_ms": 28.6015,
+      "peak_rss_bytes": 31313920,
+      "run": 1
+    },
+    {
+      "clients": 50,
+      "pipeline": 1,
+      "batches": 51200,
+      "ops": 51200,
+      "ops_s": 12312,
+      "p50_ms": 3.7271,
+      "p95_ms": 6.6642,
+      "p99_ms": 10.6954,
+      "peak_rss_bytes": 36425728,
+      "run": 2
+    },
+    {
+      "clients": 50,
+      "pipeline": 4,
+      "batches": 12800,
+      "ops": 51200,
+      "ops_s": 29735,
+      "p50_ms": 6.1674,
+      "p95_ms": 9.9785,
+      "p99_ms": 14.9657,
+      "peak_rss_bytes": 36425728,
+      "run": 2
+    },
+    {
+      "clients": 50,
+      "pipeline": 16,
+      "batches": 3200,
+      "ops": 51200,
+      "ops_s": 50184,
+      "p50_ms": 13.9032,
+      "p95_ms": 22.5027,
+      "p99_ms": 104.3388,
+      "peak_rss_bytes": 36425728,
+      "run": 2
+    },
+    {
+      "clients": 50,
+      "pipeline": 1,
+      "batches": 51200,
+      "ops": 51200,
+      "ops_s": 13720,
+      "p50_ms": 3.4841,
+      "p95_ms": 5.8408,
+      "p99_ms": 8.5827,
+      "peak_rss_bytes": 36556800,
+      "run": 3
+    },
+    {
+      "clients": 50,
+      "pipeline": 4,
+      "batches": 12800,
+      "ops": 51200,
+      "ops_s": 36796,
+      "p50_ms": 5.0932,
+      "p95_ms": 7.8502,
+      "p99_ms": 12.1158,
+      "peak_rss_bytes": 36556800,
+      "run": 3
+    },
+    {
+      "clients": 50,
+      "pipeline": 16,
+      "batches": 3200,
+      "ops": 51200,
+      "ops_s": 52845,
+      "p50_ms": 14.4275,
+      "p95_ms": 21.2537,
+      "p99_ms": 25.8966,
+      "peak_rss_bytes": 36556800,
+      "run": 3
+    }
+  ],
+  "search": {
+    "documents": 50000,
+    "clients": 1,
+    "rare": {
+      "query": "code17",
+      "hits": 50,
+      "samples": 120,
+      "p50_ms": 0.1456,
+      "p95_ms": 0.3371,
+      "p99_ms": 0.4815
+    },
+    "boolean": {
+      "query": "topic7 AND dữ NOT mạng OR topic8",
+      "hits": 500,
+      "samples": 120,
+      "p50_ms": 3.8164,
+      "p95_ms": 5.1276,
+      "p99_ms": 6.0459
+    },
+    "common": {
+      "query": "python",
+      "hits": 50000,
+      "samples": 120,
+      "p50_ms": 10.7932,
+      "p95_ms": 14.9474,
+      "p99_ms": 23.1724
+    },
+    "peak_rss_bytes": 107229184,
+    "logical_bytes": 82601920
+  },
+  "replay_records": 100000,
+  "startup_seconds": [
+    0.5135,
+    0.7643,
+    0.573
+  ]
+}

@@ -1,0 +1,79 @@
+{
+  "python": "3.13.5",
+  "os": "Linux",
+  "arch": "x86_64",
+  "visible_cpus": 9,
+  "fsync": "everysec",
+  "kv": [
+    {
+      "clients": 50,
+      "pipeline": 1,
+      "batches": 51200,
+      "ops": 51200,
+      "ops_s": 13509,
+      "p50_ms": 2.9589,
+      "p95_ms": 6.6166,
+      "p99_ms": 20.9433,
+      "peak_rss_bytes": 25448448,
+      "run": 1
+    },
+    {
+      "clients": 50,
+      "pipeline": 4,
+      "batches": 12800,
+      "ops": 51200,
+      "ops_s": 25287,
+      "p50_ms": 5.4291,
+      "p95_ms": 15.5664,
+      "p99_ms": 61.8286,
+      "peak_rss_bytes": 29847552,
+      "run": 1
+    },
+    {
+      "clients": 50,
+      "pipeline": 16,
+      "batches": 3200,
+      "ops": 51200,
+      "ops_s": 50994,
+      "p50_ms": 15.2315,
+      "p95_ms": 21.5076,
+      "p99_ms": 26.7132,
+      "peak_rss_bytes": 31293440,
+      "run": 1
+    }
+  ],
+  "search": {
+    "documents": 50000,
+    "clients": 1,
+    "rare": {
+      "query": "code17",
+      "hits": 50,
+      "samples": 120,
+      "p50_ms": 0.1872,
+      "p95_ms": 0.4439,
+      "p99_ms": 0.5863
+    },
+    "boolean": {
+      "query": "topic7 AND dữ NOT mạng OR topic8",
+      "hits": 500,
+      "samples": 120,
+      "p50_ms": 3.6582,
+      "p95_ms": 6.4213,
+      "p99_ms": 8.2822
+    },
+    "common": {
+      "query": "python",
+      "hits": 50000,
+      "samples": 120,
+      "p50_ms": 23.4293,
+      "p95_ms": 39.1706,
+      "p99_ms": 48.143
+    },
+    "peak_rss_bytes": 107180032,
+    "logical_bytes": 82601920
+  },
+  "replay_records": 100000,
+  "startup_seconds": [
+    0.5248
+  ]
+}

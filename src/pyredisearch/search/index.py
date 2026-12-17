@@ -106,6 +106,24 @@ class Index:
             raise SearchError("ERR invalid LIMIT")
         tree = Query(raw).root
         n = len(self.docs)
+        if isinstance(tree, str):
+            # A single posting list is already the exact result set. Walk it in
+            # insertion order and avoid a second, randomly ordered hash table.
+            matches = self.postings.get(tree)
+            if not matches:
+                return 0, []
+            df = len(matches)
+            factor = -math.log1p((n - df + 0.5) / (df + 0.5)) * 2.2
+            scale = 0.9 * n / self.total
+            lengths = self.lengths
+            ranked = heapq.nsmallest(
+                offset + count,
+                (
+                    (factor * tf / (tf + (0.3 + scale * lengths[key])), key)
+                    for key, tf in matches.items()
+                ),
+            )
+            return df, [(key, -score) for score, key in ranked[offset:]]
         candidates = self.matches(tree)
         if not candidates:
             return 0, []

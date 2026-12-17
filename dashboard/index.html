@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PyRediSearch · Vận hành</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f6f3;color:#172f2c;font:15px/1.5 system-ui,sans-serif}
+main,header>div{width:min(1100px,92%);margin:auto}header{background:#103b37;color:white}header>div,.row,form{display:flex;align-items:center;justify-content:space-between;gap:16px}
+header>div{height:72px}header b{font-size:19px;letter-spacing:-.5px}.brand{display:flex;gap:12px;align-items:center}.mark{display:grid;grid-template-columns:9px 9px;gap:3px;transform:rotate(45deg)}.mark i{display:block;background:#b9eb92;height:9px}.mark i:last-child{opacity:.45}
+#state{font-size:13px;color:#ffcc99}#state.on{color:#bcf69f}#state:before{content:"";display:inline-block;width:8px;height:8px;border-radius:100%;background:currentColor;margin-right:8px}
+main{padding:32px 0}h1,h2,p{margin:0}h1{font-size:clamp(24px,4vw,34px);letter-spacing:-1px}h2{font-size:18px;letter-spacing:-.3px}small,label,.note,#updated{font-size:13px;color:#59706a}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:22px 0 14px}.grid section{padding:20px}section{background:white;border:1px solid #dce4db;border-radius:14px;padding:24px;min-width:0}strong{display:block;font-size:clamp(23px,3.4vw,34px);letter-spacing:-1px;margin:6px 0;font-variant-numeric:tabular-nums}
+section em{font:13px system-ui;color:#5f746e;letter-spacing:0}.body{display:grid;grid-template-columns:1.3fr 1fr;gap:14px}.stats{display:grid;gap:14px}
+canvas{width:100%;height:145px;margin-top:12px;display:block}dl{margin:12px 0 0}dl div{display:flex;justify-content:space-between;border-top:1px solid #ecf0eb;padding:7px 0}dd{font-family:monospace;margin:0}
+form{gap:8px;margin:18px 0 10px}input,button{font:inherit;border-radius:8px;padding:10px 14px}input{border:1px solid #adbfba;width:100%;min-width:0}button{background:#10664f;color:#fff;cursor:pointer;font-weight:600;border:none;white-space:nowrap}button:hover{background:#134d3d}#result{margin:20px 0 10px;font-size:14px}#hits{list-style:none;padding:0;margin:0}#hits li{display:flex;gap:10px;align-items:center;padding:10px 0;border-top:1px solid #e6eae4}#hits code{flex:1;overflow-wrap:anywhere;color:#164438}#hits span{font-variant-numeric:tabular-nums;color:#167755;font-size:13px}.caption{padding:14px 0}
+@media(max-width:800px){.grid{grid-template-columns:1fr 1fr}.body{grid-template-columns:1fr}.grid section,section{padding:16px}.grid,.stats,.body{gap:10px}main{padding:20px 0}header>div{height:60px}#updated{display:none}}
+</style>
+</head>
+<body>
+<header><div><div class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><b>PyRediSearch</b></div><span id="state" role="status">Đang kết nối</span></div></header>
+<main>
+<div class="row"><h1>Hoạt động của máy chủ</h1><span id="updated"></span></div>
+<div class="grid">
+<section><label>Thông lượng</label><strong><span id="rate">—</span> <em>lệnh/s</em></strong><small>Trong giây vừa qua</small></section>
+<section><label>Thời gian xử lý p95</label><strong><span id="p95">—</span> <em>µs</em></strong><small>Chỉ đo xử lý trong RAM</small></section>
+<section><label>Bộ nhớ logic</label><strong><span id="ram">—</span> <em id="ram-unit">MiB</em></strong><small id="budget">Ngân sách dữ liệu</small></section>
+<section><label>Tài liệu đã lập chỉ mục</label><strong id="docs">—</strong><small id="terms">Từ trong chỉ mục</small></section>
+</div>
+<div class="body">
+<div class="stats">
+<section><div class="row"><h2>Thông lượng</h2><small>60 giây gần nhất</small></div><canvas aria-label="Lệnh mỗi giây" id="chart"></canvas><div class="row note"><span>−60 s</span><span id="peak">Chờ dữ liệu</span><span>Hiện tại</span></div></section>
+<section><h2>Trạng thái lưu trữ</h2><dl id="details"></dl></section>
+</div>
+<section>
+<div class="row"><h2>Tìm kiếm tài liệu</h2><small>BM25</small></div>
+<form id="form"><input id="q" type="search" placeholder="Ví dụ: dữ liệu AND python" maxlength="512" aria-label="Nội dung truy vấn" required><button>Tìm kiếm</button></form>
+<p class="note">Dùng AND, OR, NOT và ngoặc để kết hợp các từ. Kết quả hiển thị tối đa 10 ID theo điểm giảm dần.</p>
+<p id="result" role="status">Nhập truy vấn để xem ID và điểm BM25.</p>
+<ol id="hits"></ol>
+</section>
+</div>
+<p class="note caption">Bảng theo dõi chỉ đọc · Tự cập nhật mỗi giây · Số liệu cuối cùng được giữ lại khi mất kết nối.</p>
+</main>
+<script>
+const byId = id => document.getElementById(id), set = (id,s)=>byId(id).textContent=s;
+const fmt = v=>Number(v).toLocaleString("vi-VN"), mib = v=> (v/1048576).toLocaleString("vi-VN",{maximumFractionDigits:2});
+const values = [], canvas=byId("chart");
+function chart(){
+ const ctx=canvas.getContext("2d"), w=canvas.clientWidth, h=canvas.clientHeight, d=window.devicePixelRatio||1;
+ canvas.width=w*d;canvas.height=h*d;ctx.scale(d,d);ctx.strokeStyle="#e2e8e2";
+ for (let i=0;i<=4;i++){ctx.beginPath();ctx.moveTo(0,i*(h-2)/4+1);ctx.lineTo(w,i*(h-2)/4+1);ctx.stroke()}
+ if(!values.length)return;
+ const peak=Math.max(...values); set("peak","Đỉnh "+fmt(peak)+" lệnh/s");
+ ctx.beginPath();values.forEach((v,i)=>{const x=(60-values.length+i)*w/59,y=h-3-v*(h-8)/Math.max(peak,1);if(i)ctx.lineTo(x,y);else ctx.moveTo(x,y)});
+ ctx.strokeStyle="#158065";ctx.lineWidth=2.4;ctx.stroke();ctx.lineTo(w,h);ctx.lineTo((60-values.length)*w/59,h);ctx.closePath();ctx.fillStyle="#21886318";ctx.fill();
+}
+window.addEventListener("resize",chart);
+const source = new EventSource("/events");
+function mark(on){byId("state").classList.toggle("on",on);set("state",on?"Đang hoạt động":"Mất kết nối")}
+source.onerror=()=>mark(false);
+source.onmessage=event=>{
+ const v=JSON.parse(event.data);if(v.offline){mark(false);return}mark(true);
+ set("updated","Cập nhật lúc "+new Date().toLocaleTimeString("vi-VN"));set("rate",fmt(v.instantaneous_ops_per_sec));set("p95",fmt(v.command_p95_us));set("ram",v.used_memory<1048576?fmt(Math.ceil(v.used_memory/1024)):mib(v.used_memory));set("ram-unit",v.used_memory<1048576?"KiB":"MiB");set("budget","Giới hạn "+mib(v.maxmemory)+" MiB");set("docs",fmt(v.documents));set("terms",fmt(v.terms)+" từ khác nhau");
+ values.push(v.instantaneous_ops_per_sec);if(values.length>60)values.shift();chart();
+ const dl=byId("details");dl.replaceChildren();
+ for(const [k,t] of [["Số khóa",fmt(v.keys)],["Khóa hết hạn / bị loại",fmt(v.expired_keys)+" / "+fmt(v.evicted_keys)],["RSS đỉnh",mib(v.peak_rss_bytes)+" MiB"],["Đồng bộ AOF",v.aof_failed?"Lỗi ghi":v.aof_fsync],["Chờ ghi",fmt(v.aof_pending_bytes)+" byte"],["Nén AOF",v.aof_rewrite_status]]){
+ const pair=document.createElement("div"),dt=document.createElement("dt"),dd=document.createElement("dd");dt.textContent=k;dd.textContent=t;pair.append(dt,dd);dl.append(pair)}
+};
+let ticket=0;
+byId("form").onsubmit=async event=>{
+ event.preventDefault();const id=++ticket;const list=byId("hits");list.replaceChildren();set("result","Đang tìm…");
+ try{const res=await fetch("/search?q="+encodeURIComponent(byId("q").value));const data=await res.json();if(id!==ticket)return;
+ if(!res.ok){set("result",typeof data.detail==="string"?data.detail:"Kiểm tra lại truy vấn.");return}
+ set("result",fmt(data.total)+" tài liệu phù hợp");
+ data.hits.forEach((item,i)=>{const li=document.createElement("li"),code=document.createElement("code"),span=document.createElement("span");code.textContent=item.id;span.textContent=item.score.toFixed(5);li.append((i+1)+".",code,span);list.append(li)})}
+ catch{if(id===ticket)set("result","Không thể kết nối máy chủ.")}
+};
+</script></body></html>

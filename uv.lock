@@ -578,15 +578,19 @@ source = { editable = "." }
 dashboard = [
     { name = "fastapi" },
     { name = "httpx" },
+    { name = "redis" },
     { name = "uvicorn" },
 ]
 dev = [
+    { name = "fastapi" },
+    { name = "httpx" },
     { name = "hypothesis" },
     { name = "mypy" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "redis" },
     { name = "ruff" },
+    { name = "uvicorn" },
 ]
 
 [package.metadata]
@@ -595,15 +599,19 @@ dev = [
 dashboard = [
     { name = "fastapi", specifier = ">=0.116" },
     { name = "httpx", specifier = ">=0.28" },
+    { name = "redis", specifier = ">=6.2,<8" },
     { name = "uvicorn", specifier = ">=0.35" },
 ]
 dev = [
+    { name = "fastapi", specifier = ">=0.116" },
+    { name = "httpx", specifier = ">=0.28" },
     { name = "hypothesis", specifier = ">=6.130" },
     { name = "mypy", specifier = ">=1.16" },
     { name = "pytest", specifier = ">=8.3" },
     { name = "pytest-asyncio", specifier = ">=1.0" },
     { name = "redis", specifier = ">=6.2,<8" },
     { name = "ruff", specifier = ">=0.11" },
+    { name = "uvicorn", specifier = ">=0.35" },
 ]
 
 [[package]]

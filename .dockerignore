@@ -1,0 +1,6 @@
+*
+!src/
+!src/pyredisearch/
+!src/pyredisearch/**
+**/__pycache__/
+**/*.pyc

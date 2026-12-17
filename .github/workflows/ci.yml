@@ -17,3 +17,15 @@ jobs:
       - run: uv run ruff check .
       - run: uv run mypy --strict
       - run: uv run pytest -q
+  container:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: docker compose -f docker/compose.yaml up -d --build --wait
+      - run: |
+          docker image inspect pyredisearch:local --format '{{.Size}}'
+          test "$(docker image inspect pyredisearch:local --format '{{.Size}}')" -lt 150000000
+          docker compose -f docker/compose.yaml exec -T db python -c 'import os; assert os.getuid() == 10001'
+      - if: always()
+        run: docker compose -f docker/compose.yaml down
