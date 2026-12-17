@@ -17,20 +17,34 @@ class Server:
         self.db = db
         self.clients: dict[asyncio.Task[None], asyncio.StreamWriter] = {}
         self.timer: asyncio.Task[None] | None = None
+        self.last_read: dict[asyncio.StreamWriter, float] = {}
         self.listener: asyncio.Server | None = None
 
     async def start(self, host: str = "127.0.0.1", port: int = 0) -> int:
         if self.db.journal:
             await self.db.journal.start(self.db.store)
-        self.listener = await asyncio.start_server(self.accept, host, port, limit=65536)
+        try:
+            self.listener = await asyncio.start_server(self.accept, host, port, limit=65536)
+        except BaseException:
+            if self.db.journal:
+                await self.db.journal.close()
+            raise
         self.timer = asyncio.create_task(self.expire())
         return int(self.listener.sockets[0].getsockname()[1])
 
     async def expire(self) -> None:
+        loop = asyncio.get_running_loop()
+        next_scan = loop.time() + 1
         while True:
             await asyncio.sleep(0.05)
             self.db.store.expire_due(128)
             self.db.metrics.update(self.db.commands)
+            now = loop.time()
+            if now >= next_scan:
+                next_scan = now + 1
+                for writer, last in self.last_read.items():
+                    if now - last >= 120:
+                        writer.close()
 
     def accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         if len(self.clients) >= MAX_CLIENTS:
@@ -66,10 +80,14 @@ class Server:
         client = Session(writer)
         log = self.db.journal
         first = True
+        loop = asyncio.get_running_loop()
         try:
             while not client.closing:
-                async with asyncio.timeout(None if client.channels else 120):
-                    chunk = await reader.read(65536)
+                if client.channels:
+                    self.last_read.pop(writer, None)
+                else:
+                    self.last_read[writer] = loop.time()
+                chunk = await reader.read(65536)
                 if not chunk:
                     break
                 parser.feed(chunk)
@@ -84,6 +102,7 @@ class Server:
                                 incomplete = True
                                 break
                             if first and request == (b"PY.SYNC",):
+                                self.last_read.pop(writer, None)
                                 await self.db.replication.stream(reader, writer)
                                 return
                             first = False
@@ -117,7 +136,10 @@ class Server:
                         client.closing = True
                     if out:
                         writer.write(out)
-                        async with asyncio.timeout(10):
+                        if writer.transport.get_write_buffer_size():
+                            async with asyncio.timeout(10):
+                                await writer.drain()
+                        else:
                             await writer.drain()
                     if incomplete:
                         break
@@ -125,6 +147,7 @@ class Server:
         except (ConnectionError, TimeoutError):
             pass
         finally:
+            self.last_read.pop(writer, None)
             self.db.sessions.disconnect(client)
             writer.close()
             with suppress(ConnectionError, TimeoutError):

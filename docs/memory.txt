@@ -1,0 +1,3 @@
+cycle=2 keys=0 terms=0 live_bytes_delta_vs_first=712
+cycle=3 keys=0 terms=0 live_bytes_delta_vs_first=1721
+cycle=4 keys=0 terms=0 live_bytes_delta_vs_first=1847

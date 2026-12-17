@@ -50,6 +50,9 @@ ARITIES = {
 WRITES = {b"FT.ADD", b"FT.DEL", b"SET", b"EXPIRE", b"PEXPIRE", b"DEL"}
 
 
+KEY_COMMANDS = WRITES | {b"WATCH", b"GET", b"EXISTS", b"TTL", b"PTTL"}
+
+
 def number(raw: bytes) -> int:
     if len(raw) > 20 or not raw.removeprefix(b"-").isdigit():
         raise CommandError("ERR expected integer")
@@ -67,7 +70,7 @@ def validate(cmd: bytes, args: Request) -> None:
         raise CommandError(ARITY)
     if cmd in {b"SET", b"FT.ADD"} and len(args) == 3:
         raise CommandError(ARITY)
-    if cmd in WRITES | {b"WATCH", b"GET", b"EXISTS", b"TTL", b"PTTL"}:
+    if cmd in KEY_COMMANDS:
         keys = args if cmd in {b"DEL", b"EXISTS", b"WATCH"} else args[:1]
         if any(len(key) > 1024 for key in keys):
             raise CommandError("ERR key too long")

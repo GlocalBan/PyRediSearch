@@ -92,8 +92,10 @@ class Replication:
                     writer.write(END)
                 else:
                     feed.pending -= len(data)
-                    if ticket is not None and not await asyncio.shield(ticket):
-                        return
+                    if ticket is not None:
+                        await ticket.wait()
+                        if db.journal and db.journal.failed:
+                            return
                     writer.write(data)
                 await feed.drain()
         finally:

@@ -1,4 +1,4 @@
-"""A bounded, ordered group-commit queue. Only the event loop touches Futures."""
+"""A bounded, ordered group-commit queue. Only the event loop touches Events."""
 
 import asyncio
 import logging
@@ -9,8 +9,7 @@ from pyredisearch.persistence.codec import encode
 from pyredisearch.persistence.disk import Disk, Snapshot, write_snapshot
 from pyredisearch.storage.store import Effects, Store
 
-type Ticket = asyncio.Future[bool]
-type Job = tuple[bytes, Ticket]
+type Ticket = asyncio.Event
 MAX_PENDING = 32 << 20
 
 
@@ -20,7 +19,7 @@ class Journal:
             raise ValueError("unknown fsync policy")
         self.disk = Disk(path)
         self.policy = policy
-        self.queue: asyncio.Queue[Job] = asyncio.Queue(4096)
+        self.queue: asyncio.Queue[bytes] = asyncio.Queue(4096)
         self.io = asyncio.Lock()
         self.worker: asyncio.Task[None] | None = None
         self.rewrite: asyncio.Task[None] | None = None
@@ -40,16 +39,18 @@ class Journal:
 
     def submit(self, effects: Effects) -> bytes:
         frame = encode(effects)
-        ticket: Ticket = asyncio.get_running_loop().create_future()
-        self.queue.put_nowait((frame, ticket))
+        # One event per batch. From the first get until the batch is drained
+        # there is no suspension point, so all queued frames share one fence.
+        if self.queue.empty():
+            self.tail = asyncio.Event()
+        self.queue.put_nowait(frame)
         self.pending += len(frame)
-        self.tail = ticket
         return frame
 
     async def barrier(self) -> bool:
         ticket = self.tail
-        if ticket and not ticket.done():
-            await asyncio.shield(ticket)
+        if ticket and not ticket.is_set():
+            await ticket.wait()
         return not self.failed
 
     def compact(self, snapshot: Snapshot) -> None:
@@ -65,7 +66,7 @@ class Journal:
         try:
             await asyncio.to_thread(write_snapshot, self.disk.tmp, snapshot)
             if target:
-                await asyncio.shield(target)
+                await target.wait()
             async with self.io:
                 if self.failed:
                     self.rewrite_status = "failed"
@@ -80,9 +81,9 @@ class Journal:
             self.rewrite_status = "failed"
             logging.exception("AOF rewrite failed")
 
-    async def _batch(self) -> list[Job]:
-        batch: list[Job] = []
-        if self.policy == "everysec" and self.dirty:
+    async def _batch(self) -> list[bytes]:
+        batch: list[bytes] = []
+        if self.policy == "everysec" and self.dirty and not self.failed:
             delay = max(0.0, self.last_sync + 1 - monotonic())
             try:
                 async with asyncio.timeout(delay):
@@ -91,7 +92,7 @@ class Journal:
                 return batch
         else:
             batch.append(await self.queue.get())
-        while len(batch) < 512 and not self.queue.empty():
+        while not self.queue.empty():
             batch.append(self.queue.get_nowait())
         return batch
 
@@ -101,16 +102,15 @@ class Journal:
                 batch = await self._batch()
             except asyncio.QueueShutDown:
                 return
-            count = sum(len(frame) for frame, _ in batch)
+            ticket = self.tail if batch else None
+            count = sum(map(len, batch))
             async with self.io:
                 if not self.failed:
                     durable = self.policy == "always" or (
                         self.policy == "everysec" and monotonic() >= self.last_sync + 1
                     )
                     try:
-                        await asyncio.to_thread(
-                            self.disk.append, [item[0] for item in batch], durable
-                        )
+                        await asyncio.to_thread(self.disk.append, batch, durable)
                         self.end += count
                         self.dirty = not durable
                         if durable:
@@ -120,9 +120,11 @@ class Journal:
                         logging.exception("AOF append or sync failed")
                         self.failed = True
                 self.pending -= count
-            for _, ticket in batch:
-                ticket.set_result(not self.failed)
+            if ticket:
+                ticket.set()
+            for _ in batch:
                 self.queue.task_done()
+            del batch
 
     async def close(self) -> None:
         self.queue.shutdown()
