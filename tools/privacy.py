@@ -1,4 +1,4 @@
-"""Fail closed for unreviewed binaries, secrets and non-project Git identities.
+"""Fail closed for unreviewed binaries, secrets and unexpected Git identities.
 
 This is a local guardrail, not a classifier for arbitrary personal information.
 Diagnostics intentionally omit the matching text and path.
@@ -12,9 +12,12 @@ import sys
 import unicodedata
 from pathlib import Path, PurePosixPath
 
-NAME = "PyRediSearch"
-EMAIL = "project" + "@" + "pyredisearch.invalid"
+NAME = "GlocalBan"
+EMAIL = f"139624921+{NAME}@users.noreply.github.com"
 IDENT = f"{NAME} <{EMAIL}>"
+LEGACY_TIP = "7157ae3625b744f1b8aab979434fe10cab4cdd4f"
+LEGACY_IDENT = "PyRediSearch <project" + "@pyredisearch.invalid>"
+LOCAL_ONLY = re.compile(r"(?i)(^|/)(?:AGENTS\.md|\.agents|\.codex)(?:/|$)")
 APPROVED = {
     "docs/dashboard.png": "f60ce4c9a80bd1fd442bc3f26ca895863099626c848178096d45ca7f8d49838e",
     "docs/dashboard-mobile.png": "d14d9e98097d7fd08ff299c5af813ad438505e8239b47ef938eaff53b96517a3",
@@ -57,12 +60,13 @@ def check_text(text: str) -> None:
             raise Rejected(label)
 
 
-def identity(raw: str) -> None:
-    if not re.fullmatch(re.escape(IDENT) + r" [0-9]+ \+0000", raw):
+def identity(raw: str, *, legacy: bool = False) -> None:
+    expected = LEGACY_IDENT if legacy else IDENT
+    if not re.fullmatch(re.escape(expected) + r" [0-9]+ \+0000", raw):
         raise Rejected("unexpected name, email or time zone. Use git project-commit")
 
 
-def scan_tree(tree: str, seen: set[tuple[str, str]]) -> None:
+def scan_tree(tree: str, seen: set[tuple[str, str]], *, legacy: bool = False) -> None:
     for item in git("ls-tree", "-rz", tree).split(b"\0"):
         if not item:
             continue
@@ -71,6 +75,8 @@ def scan_tree(tree: str, seen: set[tuple[str, str]]) -> None:
         if mode not in {"100644", "100755"} or kind != "blob":
             raise Rejected("symlink or submodule")
         path = raw_path.decode("utf-8")
+        if not legacy and LOCAL_ONLY.search(path):
+            raise Rejected(f"restricted path in blob {oid[:10]}")
         if (path, oid) in seen:
             continue
         try:
@@ -99,16 +105,21 @@ def audit(head: str) -> None:
         raise Rejected("expected commit")
     seen: set[tuple[str, str]] = set()
     commits = git("rev-list", head).decode().splitlines()
+    # Only the immutable, already published history may use the initial identity and notes.
+    published = (
+        set(git("rev-list", LEGACY_TIP).decode().splitlines()) if LEGACY_TIP in commits else set()
+    )
     for sha in commits:
+        legacy = sha in published
         header, body = git("cat-file", "commit", sha).decode().split("\n\n", 1)
         for line in header.splitlines():
             field, value = line.split(" ", 1)
             if field in {"author", "committer"}:
-                identity(value)
+                identity(value, legacy=legacy)
             elif field not in {"tree", "parent"}:
                 raise Rejected("unreviewed commit metadata")
         check_text(body)
-        scan_tree(sha, seen)
+        scan_tree(sha, seen, legacy=legacy)
     print(f"Privacy checks passed on {len(commits)} commits and {len(seen)} file revisions.")
 
 
@@ -116,8 +127,6 @@ def main(argv: list[str]) -> None:
     op = argv[0] if argv else "audit"
     if op == "install":
         for key, value in (
-            ("user.name", NAME),
-            ("user.email", EMAIL),
             ("user.useConfigOnly", "true"),
             ("commit.gpgSign", "false"),
             ("core.hooksPath", ".githooks"),

@@ -2,7 +2,7 @@
 
 Cơ sở dữ liệu trong RAM kết hợp tìm kiếm toàn văn tiếng Việt và tiếng Anh. Lõi chỉ dùng thư viện chuẩn Python 3.13 trên Linux. Dùng trực tiếp `redis-cli -2` hoặc `redis-py` với `protocol=2`. Đây là bản 0.1.0 cho học tập và kiểm nghiệm hệ thống trên mạng tin cậy.
 
-**Điểm bắt đầu.** [20 nguồn và bài học](docs/20-nguon-python.md) · [Kiến trúc](docs/architecture.md) · [Báo cáo thực nghiệm](docs/benchmark.md) · [Lộ trình cho một người](docs/roadmap.md) · [Prompt PR-00](.agents/prompts/PR-00-control-tower.md)
+[20 nguồn và bài học](docs/20-nguon-python.md) · [Kiến trúc](docs/architecture.md) · [Báo cáo thực nghiệm](docs/benchmark.md) · [Lộ trình phát triển](docs/roadmap.md)
 
 ## Khởi động
 
@@ -108,7 +108,7 @@ Bản ZIP có thư mục source và một Git bundle đặt cạnh nó. Có th�
 
 ## Danh tính và kiểm tra dữ liệu trước khi push
 
-Trong bản clone Git, thiết lập ở phạm vi repo. Mỗi bản clone mới cần cài hook một lần vì Git không tự bật mã thực thi từ kho vừa tải.
+Chủ kho cài hook một lần cho mỗi bản clone. Lệnh cài đặt giữ nguyên tên và email Git hiện có. Hook trên `main` yêu cầu cả tác giả và người tạo commit mới dùng tên tài khoản chủ kho cùng địa chỉ GitHub `noreply` tương ứng. Các commit đã công khai đến `7157ae3` giữ nguyên danh tính ban đầu.
 
 ```bash
 python3.13 tools/privacy.py install
