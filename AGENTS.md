@@ -12,3 +12,9 @@ Python 3.13+, runtime lõi chỉ standard library. Tách dashboard và dependenc
 ## Kiểm tra trước khi công bố
 
 Thiết lập hook của bản clone bằng `python3.13 tools/privacy.py install`. Chỉ dùng danh tính dự án và UTC qua `git project-commit`. Không thêm thông tin nhận dạng, token, tệp cục bộ hoặc thông tin liên hệ của tác giả vào nội dung hay tiêu đề commit. Chạy `python3.13 tools/privacy.py audit` trước khi push. Kiểm tra trực tiếp diff và ảnh. Không bỏ qua hook. Dùng branch main của repo dự án. Chỉ công bố các thay đổi đã được chủ dự án cho phép.
+
+## Ponytail và ECC
+
+Luôn áp dụng [Ponytail](https://skills.sh/dietrichgebert/ponytail/ponytail) ở mức full khi viết mã. Kiểm tra nơi gọi trước khi sửa. Ưu tiên giải pháp có sẵn và thư viện chuẩn, chọn thay đổi nhỏ nhất giải quyết trọn yêu cầu. Giữ các kiểm tra bảo vệ dữ liệu, xử lý lỗi và test hồi quy.
+
+Trước khi bàn giao, áp dụng quy trình verification-loop của [ECC](https://ecc.tools/) cho Python. Chạy build, mypy strict, Ruff, pytest có đo coverage, quét dữ liệu nhạy cảm rồi đọc diff. Dùng `uv run --with pytest-cov pytest --cov=pyredisearch --cov-report=term-missing --cov-fail-under=80` để đo phần lõi. Hai công cụ hỗ trợ phát triển không được thêm vào runtime.
