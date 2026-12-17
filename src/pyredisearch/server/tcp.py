@@ -14,11 +14,18 @@ class Server:
     def __init__(self, db: Database) -> None:
         self.db = db
         self.clients: dict[asyncio.Task[None], asyncio.StreamWriter] = {}
+        self.timer: asyncio.Task[None] | None = None
         self.listener: asyncio.Server | None = None
 
     async def start(self, host: str = "127.0.0.1", port: int = 0) -> int:
         self.listener = await asyncio.start_server(self.accept, host, port, limit=65536)
+        self.timer = asyncio.create_task(self.expire())
         return int(self.listener.sockets[0].getsockname()[1])
+
+    async def expire(self) -> None:
+        while True:
+            await asyncio.sleep(0.05)
+            self.db.store.expire_due(128)
 
     def accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         if len(self.clients) >= MAX_CLIENTS:
@@ -42,6 +49,9 @@ class Server:
             await asyncio.gather(*tuple(self.clients), return_exceptions=True)
         if self.listener:
             await self.listener.wait_closed()
+        if self.timer:
+            self.timer.cancel()
+            await asyncio.gather(self.timer, return_exceptions=True)
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         parser = Parser()
@@ -63,6 +73,7 @@ class Server:
                                 incomplete = True
                                 break
                             out.extend(self.db.execute(client, request))
+                            self.db.store.changes.clear()
                             if client.closing or len(out) >= MAX_REPLY:
                                 break
                     except ProtocolError:

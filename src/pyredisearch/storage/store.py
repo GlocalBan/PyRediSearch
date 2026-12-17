@@ -1,0 +1,167 @@
+"""The event loop owns all mutable state. Values shared with I/O are immutable."""
+
+import heapq
+import time
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, replace
+
+
+class CommandError(ValueError):
+    pass
+
+
+def now_ms() -> int:
+    return time.time_ns() // 1_000_000
+
+
+@dataclass(frozen=True, slots=True)
+class Value:
+    data: bytes
+    doc: bool = False
+    until: int = 0
+
+
+type Effects = tuple[tuple[bytes, Value | None], ...]
+
+
+class Node:
+    __slots__ = ("cost", "key", "next", "prev", "value")
+
+    def __init__(self, key: bytes, value: Value, cost: int) -> None:
+        self.key = key
+        self.value = value
+        self.cost = cost
+        self.prev = self.next = self
+
+    def unlink(self) -> None:
+        self.prev.next = self.next
+        self.next.prev = self.prev
+
+    def append_to(self, root: "Node") -> None:
+        self.prev, self.next = root.prev, root
+        root.prev.next = self
+        root.prev = self
+
+
+class Store:
+    def __init__(self, budget: int = 256 << 20, clock: Callable[[], int] = now_ms) -> None:
+        self.clock = clock
+        self.budget = budget
+        self.root = Node(b"", Value(b""), 0)
+        self.nodes: dict[bytes, Node] = {}
+        self.timers: list[tuple[int, bytes]] = []
+        self.timed = self.used = self.evicted = self.expired = 0
+        self.changes: dict[bytes, Value | None] = {}
+        self.invalidate: Callable[[bytes], None] = lambda key: None
+
+    def _remove(self, node: Node, *, track: bool) -> None:
+        key = node.key
+        node.unlink()
+        del self.nodes[key]
+        self.used -= node.cost
+        if node.value.until:
+            self.timed -= 1
+        self.invalidate(key)
+        if track:
+            self.changes[key] = None
+
+    def _timer(self, node: Node) -> None:
+        if node.value.until:
+            self.timed += 1
+            heapq.heappush(self.timers, (node.value.until, node.key))
+        self._trim()
+
+    def _trim(self) -> None:
+        if len(self.timers) > 2 * self.timed + 64:
+            self.timers = [(n.value.until, n.key) for n in self.nodes.values() if n.value.until]
+            heapq.heapify(self.timers)
+
+    def expire_due(self, limit: int | None = None) -> None:
+        now = self.clock()
+        steps = 0
+        while self.timers and self.timers[0][0] <= now and (limit is None or steps < limit):
+            deadline, key = heapq.heappop(self.timers)
+            steps += 1
+            node = self.nodes.get(key)
+            if node is not None and node.value.until == deadline:
+                self._remove(node, track=False)
+                self.expired += 1
+        self._trim()
+
+    def get(self, key: bytes, *, touch: bool = False) -> Value | None:
+        node = self.nodes.get(key)
+        if node is None:
+            return None
+        value = node.value
+        if value.until and value.until <= self.clock():
+            self._remove(node, track=False)
+            self.expired += 1
+            self._trim()
+            return None
+        if touch and node.next is not self.root:
+            node.unlink()
+            node.append_to(self.root)
+        return value
+
+    def delete(self, key: bytes) -> bool:
+        if self.get(key) is None:
+            return False
+        self._remove(self.nodes[key], track=True)
+        self._trim()
+        return True
+
+    def expire(self, key: bytes, until: int) -> bool:
+        value = self.get(key)
+        if value is None:
+            return False
+        if until <= self.clock():
+            self._remove(self.nodes[key], track=True)
+            self._trim()
+            return True
+        node = self.nodes[key]
+        if value.until:
+            self.timed -= 1
+        node.value = replace(value, until=until)
+        self._timer(node)
+        self.invalidate(key)
+        self.changes[key] = node.value
+        return True
+
+    def put(self, key: bytes, value: Value, *, replay: bool = False) -> None:
+        cost = 128 + len(key) + len(value.data)
+        if cost > self.budget and not replay:
+            raise CommandError("OOM value exceeds maxmemory")
+        if (old := self.nodes.get(key)) is not None:
+            self._remove(old, track=False)
+        if not replay:
+            if self.used + cost > self.budget:
+                self.expire_due()
+            while self.used + cost > self.budget:
+                self._remove(self.root.next, track=True)
+                self.evicted += 1
+            self.changes[key] = value
+        node = Node(key, value, cost)
+        node.append_to(self.root)
+        self.nodes[key] = node
+        self.used += cost
+        self._timer(node)
+        self.invalidate(key)
+
+    def apply(self, effects: Effects) -> None:
+        for key, value in effects:
+            if value is None or (value.until and value.until <= self.clock()):
+                if (old := self.nodes.get(key)) is not None:
+                    self._remove(old, track=False)
+            else:
+                self.put(key, value, replay=True)
+
+    def take_changes(self) -> Effects:
+        result = tuple(self.changes.items())
+        self.changes.clear()
+        return result
+
+    def items(self) -> Iterator[tuple[bytes, Value]]:
+        node = self.root.next
+        while node is not self.root:
+            yield node.key, node.value
+            node = node.next
