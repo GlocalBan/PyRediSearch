@@ -1,0 +1,25 @@
+@startuml
+title Ghi một lệnh ở chế độ always
+actor Client
+participant "Event loop" as Loop
+participant "KV và index" as KV
+participant "Journal" as J
+database "File AOF" as Disk
+Client -> Loop : SET hoặc FT.ADD
+Loop -> Loop : Đợi nếu hàng đợi đầy
+group Cùng một lượt, không await
+Loop -> KV : Kiểm tra chi phí và áp dụng
+KV --> Loop : Giá trị mới và key bị loại
+Loop -> J : Xếp một frame, đăng ký Event
+end
+J -> Disk : Ghi lô và fsync trong worker
+alt Đồng bộ thành công
+Disk --> J : Hoàn tất
+J --> Loop : Đánh thức người chờ
+Loop --> Client : +OK
+else Lỗi ghi
+Disk --> J : OSError
+J --> Loop : Đánh dấu lỗi và đánh thức
+Loop --> Client : -MISCONF rồi đóng
+end
+@enduml

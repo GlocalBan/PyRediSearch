@@ -19,3 +19,17 @@ KV là nguồn dữ liệu gốc. Posting, trie, số liệu độ dài tài li�
 ## ADR-05 · Mở rộng theo bằng chứng
 
 Một người có thể vận hành một node, không phải phối hợp triển khai nhiều dịch vụ. Chỉ mở rộng sang bản sao đọc sau khi có kiểm thử nhất quán trên node chính. Đồng bộ bất đồng bộ chấp nhận đọc trễ. Chưa coi bản sao là cơ chế failover bảo toàn mọi ACK.
+
+## Sơ đồ PlantUML
+
+[Tổng thể](architecture.puml) · [Xác nhận AOF](sequence-aof.puml) · [TTL trước BM25](sequence-search.puml).
+
+Khi bắt đầu, worker có quyền sử dụng Store riêng để replay trước khi mở socket. Sau thời điểm READY, event loop tiếp quản độc quyền. Bản sao xây một Store tạm trước khi thay tham chiếu. Worker rewrite chỉ nhận tập tham chiếu tới Value bất biến.
+
+## Giới hạn tài nguyên
+
+- Tối đa 512 kết nối, 32 lệnh hoặc khoảng 256 KiB câu trả lời mỗi lượt. Một phản hồi riêng lẻ có thể vượt ngưỡng. Ngắt client không hoạt động sau khoảng 120 giây, trừ subscription và stream replica.
+- Hàng journal chứa tối đa 4.096 frame chờ. Ngưỡng 32 MiB tính cả lô đang ghi để tạm dừng lệnh kế tiếp. Có thể vượt ngưỡng thêm một frame, mỗi frame tối đa 64 MiB. Đây là backpressure theo ngưỡng, không phải trần RSS.
+- Mỗi phiên theo dõi tối đa 256 key và 256 kênh. Một transaction có tối đa 16 lệnh và tổng nội dung request 2 MiB. Không cho lồng MULTI hoặc chèn lệnh quản trị, WATCH và Pub/Sub vào transaction. Đóng socket người nhận Pub/Sub quá chậm.
+- Tối đa bốn kết nối nhận replication, mỗi kết nối chịu giới hạn 4.096 delta và 16 MiB chờ. Mất kết nối cần full sync.
+- Dọn heap tối đa 128 timer mỗi 50 ms. Trước tìm kiếm, DBSIZE và chụp ảnh, dọn hết deadline đã đến. Khi số timer lớn hơn hai lần số key có hạn cộng 64 thì dựng lại heap. Nhiều deadline trùng thời điểm và truy vấn rộng có thể làm tăng thời gian một lượt.

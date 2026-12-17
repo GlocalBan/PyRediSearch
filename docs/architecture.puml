@@ -1,0 +1,36 @@
+@startuml
+title PyRediSearch 0.1 · Các thành phần và quyền sở hữu
+top to bottom direction
+skinparam componentStyle rectangle
+skinparam shadowing false
+actor "Client RESP2" as User
+component "Dashboard chỉ đọc" as Web
+package "Một event loop" {
+  component "TCP và parser" as TCP
+  component "Phiên, WATCH, dispatcher" as Commands
+  component "KV, LRU và TTL" as Store
+  component "Inverted index, BM25, trie" as Search
+  queue "Hàng đợi AOF" as Queue
+  component "Nguồn đồng bộ" as Stream
+}
+package "I/O nền" {
+  component "Ghi và fsync" as Writer
+  component "Tạo snapshot" as Rewrite
+  database "AOF v1" as Disk
+}
+node "Node chỉ đọc" as Replica
+User --> TCP
+Web --> TCP : INFO và FT.SEARCH
+TCP --> Commands
+Commands --> Store
+Store --> Search : cập nhật đồng bộ
+Commands --> Search : truy vấn
+Store --> Queue : hiệu ứng
+Queue --> Writer
+Writer --> Disk
+Writer --> Rewrite : ảnh bất biến
+Rewrite --> Writer : tệp tạm
+Writer ..> TCP : tín hiệu hoàn tất
+Queue ..> Stream : frame theo thứ tự
+Stream --> Replica : snapshot và delta
+@enduml

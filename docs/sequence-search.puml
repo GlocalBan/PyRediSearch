@@ -1,0 +1,20 @@
+@startuml
+title Truy vấn sau khi tài liệu hết hạn
+actor Client
+participant "Dispatcher" as C
+participant "KV và TTL" as K
+participant "Search index" as S
+Client -> C : FT.SEARCH
+C -> K : expire_due()
+loop Mỗi deadline đã đến
+K -> K : Bỏ qua timer cũ
+opt Khớp deadline hiện tại
+K -> S : Xóa TF, độ dài và nhánh trie thừa
+K -> K : Gỡ LRU và đánh dấu WATCH
+end
+end
+C -> S : Phân tích query và chọn ứng viên
+S -> S : BM25 trên thống kê mới, top-k
+S --> C : Tổng, ID, điểm
+C --> Client : Mảng RESP2 theo thứ tự
+@enduml

@@ -39,3 +39,9 @@ Lỗi cú pháp hay arity dùng `-ERR`, vượt ngân sách dùng `-OOM`, lỗi 
 Mỗi thay đổi đồng bộ trên loop bao gồm kiểm tra trạng thái, KV, LRU, index, đánh dấu WATCH và tạo hiệu ứng journal. Không có `await` giữa các bước này. EXEC kiểm tra cả hết hạn và eviction, chạy tuần tự không xen lệnh client khác và ghi hiệu ứng trong một bản ghi. WATCH phải phát hiện cả tạo rồi xóa key vắng. Lệnh không hỗ trợ hoặc sai arity khi xếp hàng làm EXEC trả EXECABORT. Lỗi lúc thực thi nằm ở đúng vị trí trong mảng, không rollback lệnh đã chạy. Giới hạn số lệnh, request và kích thước câu trả lời giao dịch. Giải phóng subscription và WATCH khi đóng socket. Pub/Sub giao tối đa một lần.
 
 Tương thích trong tập lệnh trên với `redis-cli -2` và `redis.Redis(protocol=2)`. Không cam kết tương thích binary AOF, module Redis Search hay toàn bộ Redis.
+
+## Quản trị và giới hạn
+
+- `CONFIG GET appendonly` và `CONFIG GET save` phục vụ redis-benchmark, chỉ đọc. Các trường khác trả mảng rỗng. Không có CONFIG SET.
+- [REPLICAOF và PY.SYNC](replication.md) dùng cho node đọc thử nghiệm. Lệnh chuyển vai trò chỉ chấp nhận loopback trên node rỗng và tắt AOF.
+- MULTI cho tối đa 16 lệnh, tổng 2 MiB tên lệnh và payload. Một GET trả tối đa 1 MiB cộng framing. WATCH tối đa 256 key và Pub/Sub tối đa 256 kênh mỗi phiên. PUBLISH không vào AOF. Người nhận quá chậm có thể bị ngắt kết nối.

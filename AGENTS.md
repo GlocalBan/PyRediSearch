@@ -5,6 +5,6 @@ Python 3.13+, runtime lõi chỉ standard library. Tách dashboard và dependenc
 1. Đọc `contracts/`, `docs/20-nguon-python.md` và `.agents/memory/pr-registry.md`. Nếu sửa semantics, cập nhật contract và regression test cùng thay đổi.
 2. Mọi hàm có type hints. Kiểm tra strict. Không blocking I/O trên event loop. Lệnh thay đổi bộ nhớ đồng bộ, không await trong bước chuyển trạng thái. Worker đĩa nhận dữ liệu bất biến. Giới hạn mọi hàng đợi do client điều khiển.
 3. Xóa key phải đi qua cùng điểm gỡ index và WATCH. Không tái tính LRU khi replay. Cấm pickle với dữ liệu từ file hoặc mạng. Dùng clock giả trong test thời gian nếu có thể.
-4. Git cấp 1 dùng status, diff, add đường dẫn đã xem, commit cục bộ theo bước. Không sửa lịch sử, force push, tự tạo remote, ghi secret hoặc đưa cache và AOF vào git.
+4. Git cấp 1 dùng status, diff, add đường dẫn đã xem, commit cục bộ theo bước. Chỉ thêm remote và đẩy commit khi chủ dự án đã chỉ định đích. Không sửa lịch sử, force push, ghi secret hoặc đưa cache và AOF vào git.
 5. Chạy `uv sync --locked --all-groups`, `uv run ruff format --check .`, `uv run ruff check .`, `uv run mypy --strict` và `uv run pytest -q`. Runtime cần kiểm qua TCP thật. Không công bố đạt NFR nếu chưa có lệnh chạy, cấu hình và số liệu.
 6. Tách thao tác thay đổi và lượt kiểm tra độc lập theo prompt. Bàn giao bằng phạm vi, bằng chứng, rủi ro, bước tiếp theo. Các PR trong tài liệu là mốc công việc nội bộ.

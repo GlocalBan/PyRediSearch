@@ -1,0 +1,53 @@
+# Báo cáo kiểm chứng · PyRediSearch 0.1.0
+
+**Ngày đo 18/12/2026, giờ Việt Nam.** Linux x86_64, CPython 3.13.5, 9 CPU logic nhìn thấy trong môi trường, Xeon Platinum 8573C. Dùng TCP loopback, chạy client và server ở hai tiến trình trên cùng máy. AOF bật `everysec` cho KV và search. Không dùng dashboard trong benchmark chính.
+
+## 1. Đọc ghi KV
+
+Lệnh tái lập là `uv run python -m benchmarks.run --runs 3`. Mỗi độ sâu dùng 50 kết nối, 1.024 thao tác trên mỗi kết nối trong một lượt, 50% SET và 50% GET, value 32 byte, 128 key mỗi client. Nạp trước và làm nóng 8 lô mỗi client. Client đợi trả lời đủ lô trước khi gửi lô kế tiếp, đồng thời so sánh byte trả về. Mỗi ô là trung vị của ba số đo cùng loại theo từng lượt. Phân vị theo quy tắc nearest rank, không gộp mẫu của ba lượt.
+
+| Lệnh mỗi lô | Lệnh/giây | p50 của lô | p95 của lô | p99 của lô |
+|---:|---:|---:|---:|---:|
+| 1 | 20.128 | 2,37 ms | 3,96 ms | 6,71 ms |
+| 4 | 41.444 | 4,52 ms | 6,88 ms | 10,62 ms |
+| 16 | 58.153 | 13,13 ms | 19,35 ms | 26,08 ms |
+
+Mục tiêu 10.000–20.000 lệnh/s với pipeline đã đạt ở đây. Với lệnh đơn, p95 của từng lượt là 3,965, 4,335 và 3,882 ms, đều dưới 5 ms. Hai cấu hình pipeline có p95 lô trên 5 ms. Một lượt pipeline 16 có p99 **144,34 ms**. Chưa cô lập nguyên nhân. Không chia thời gian cả lô cho số lệnh để suy ra latency từng lệnh. Tải vòng kín có thể bỏ sót tình trạng tích lũy hàng đợi dưới tải đến theo tốc độ cố định.
+
+Đối chiếu bên ngoài bằng `redis-benchmark` 8.0.2 với `-n 20000 -c 50 -t set,get -P 16 --csv`. SET đạt 43.103 lệnh/s, GET đạt 102.041 lệnh/s. Đây là hai workload tách rời, key mặc định, khác với benchmark luân phiên nêu trên. [CSV gốc](redis-benchmark.csv).
+
+## 2. Tìm kiếm trên 50.000 tài liệu
+
+Mỗi truy vấn dùng một client redis-py, 10 lần làm nóng, 120 mẫu có điểm và LIMIT 0 10. Corpus tổng hợp có cấu trúc lặp, chứa token tiếng Việt, Python, topic, code và part. Kiểm tra số hit trước khi ghi nhận. Ba kiểu truy vấn chạy riêng sau giai đoạn nạp.
+
+| Truy vấn | Số hit | p50 | p95 | p99 |
+|---|---:|---:|---:|---:|
+| `code17` | 50 | 0,14 ms | 0,35 ms | 1,15 ms |
+| `topic7 AND dữ NOT mạng OR topic8` | 500 | 3,59 ms | 5,58 ms | 8,93 ms |
+| `python` | 50.000 | 10,62 ms | 18,67 ms | 28,07 ms |
+
+Cả ba p95 thấp hơn 25 ms trong điều kiện trên. Chưa có bằng chứng cho truy vấn đồng thời với ghi nặng, tài liệu dài khác biệt hoặc nhiều toán tử phủ định. Phép đo này kiểm tra tốc độ. Cần corpus có nhãn liên quan để đánh giá chất lượng bằng nDCG@10 và Recall@10.
+
+## 3. Điều gì thay đổi qua các lần đo?
+
+| Phiên bản | p95 từ phổ biến | p95 KV đơn lệnh | Thay đổi |
+|---|---:|---:|---|
+| [Ban đầu](benchmark-before.json) | 39,17 ms | 6,62 ms | Dựng set rồi tra cứu lại posting, một lượt KV |
+| [Sau tối ưu search](benchmark-optimized.json) | 14,95 ms | 6,45 ms | Duyệt trực tiếp posting cho query một từ |
+| [Bản cuối](benchmark-final.json) | 18,67 ms | 3,96 ms | Chia sẻ Event theo lô, quét idle tập trung, hạn chế timer thừa |
+
+Có nhiễu giữa các lần chạy. Lần đầu và hai lần sau có số lượt KV khác nhau. Số liệu phù hợp với giả thuyết rằng bớt sao chép và giảm callback giúp hạ chi phí. Cần lặp A/B xen kẽ trên máy ổn định để ước lượng riêng tác dụng của từng thay đổi.
+
+## 4. Khôi phục, bộ nhớ và tính đúng
+
+- Khởi chạy mới từ 100.000 frame SET riêng biệt, value 32 byte, từ lúc tạo tiến trình đến READY, lần lượt 0,4698, 0,4879 và 0,4922 giây. Sau mỗi lượt kiểm DBSIZE và giá trị cuối. Có thể tận dụng page cache, chưa đo cold boot hoặc replay 100.000 document.
+- Chế độ always phục hồi đủ 10.000 key có ACK sau SIGKILL, so cả giá trị từng key. Lô ghi thêm không nhận ACK có thể tồn tại một phần. Kiểm thử riêng cắt từng vị trí frame cuối, lật bit, lỗi đồng bộ và thay file khi có ghi mới.
+- Mô hình mất điện chỉ dùng prefix đã qua fsync. Trong khoảng trống trước lần đồng bộ tiếp, luôn giữ lệnh ở always, cho phép mất ở everysec và no. Không có phép thử ngắt điện thiết bị thật.
+- 20 client cùng đọc số dư ban đầu, mỗi client trừ 5 lần bằng WATCH và retry. Kết quả 100 về 0 cả trước lẫn sau replay, có ít nhất 19 lần xung đột.
+- Tập 50.000 tài liệu dùng 82.601.920 byte logic (78,78 MiB), RSS đỉnh tiến trình server 107.339.776 byte (102,37 MiB). RSS đỉnh trên Linux có thể chịu ảnh hưởng high-water mark của tiến trình cha khi fork. Chi phí logic của mỗi key là `128 + len(key) + len(body)` cộng `96 + 16 × len(term)` cho từng từ phân biệt của tài liệu. Đây là quy tắc hạch toán có thể tái lập. Để chặn RSS thực cần thêm giới hạn từ OS hoặc container và khoảng trống cho allocator, socket, index, snapshot và journal.
+- Bốn chu kỳ tạo rồi xóa 2.500 tài liệu đều trả key, từ, nhánh trie và byte logic về 0. `tracemalloc` ghi chênh lệch còn sống 1.847 byte ở cuối so với sau vòng đầu. Phép thử ngắn chưa chứng minh hoàn toàn không rò bộ nhớ. [Kết quả](memory.txt).
+- Docker Compose 2.26.1 chấp nhận cấu hình. Không truy cập được Docker daemon, nên chưa xác minh UID thực tế, healthcheck trong container và cổng kích thước image dưới 150.000.000 byte. Workflow CI có job kiểm riêng.
+
+## 5. Cách diễn giải số đo
+
+Dashboard hiển thị thời gian thực thi lệnh trong RAM của tối đa 2.048 mẫu gần nhất. Benchmark KV đo từ lúc gửi tới khi đọc xong phản hồi. Chỉ số trong RAM loại trừ chờ đĩa, phần lớn chi phí mạng và chờ trước khi phân phối lệnh. Thao tác INFO định kỳ tự phát sinh lưu lượng. Chỉ dùng số từ phía client cho mục tiêu latency đầu cuối.

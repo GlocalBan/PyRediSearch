@@ -1,0 +1,107 @@
+# PyRediSearch
+
+Cơ sở dữ liệu trong RAM kết hợp tìm kiếm toàn văn tiếng Việt và tiếng Anh. Lõi chỉ dùng thư viện chuẩn Python 3.13 trên Linux. Dùng trực tiếp `redis-cli -2` hoặc `redis-py` với `protocol=2`. Đây là bản 0.1.0 cho học tập và kiểm nghiệm hệ thống trên mạng tin cậy.
+
+**Điểm bắt đầu.** [20 nguồn và bài học](docs/20-nguon-python.md) · [Kiến trúc](docs/architecture.md) · [Báo cáo thực nghiệm](docs/benchmark.md) · [Lộ trình cho một người](docs/roadmap.md) · [Prompt PR-00](.agents/prompts/PR-00-control-tower.md)
+
+## Khởi động
+
+Cần Linux hoặc WSL2 và Python 3.13+. Chạy từ thư mục có `pyproject.toml`. Nếu đã có Python 3.13 thì chạy được server mà không cần cài thư viện.
+
+```bash
+PYTHONPATH=src python3.13 -m pyredisearch --port 6379 --fsync everysec
+```
+
+Để phát triển, dùng [uv](https://docs.astral.sh/uv/). Chọn một trong hai cách chạy server. Lần đầu với uv cần tải các gói phát triển.
+
+```bash
+uv sync --locked --all-groups
+uv run pyredisearch --port 6379 --fsync everysec
+```
+
+Mặc định chương trình lắng nghe ở loopback, lưu trạng thái vào `data/appendonly.aof`. Dùng `--no-aof` để chạy thuần RAM. Dùng `--fsync always` khi muốn chờ đồng bộ đĩa trước ACK. Cấu hình `--maxmemory 268435456` tính theo byte logic. Nhấn Ctrl+C để xả hàng đợi và dừng. Không mở cổng ra Internet vì phiên bản này chưa có ACL, TLS hoặc mật khẩu.
+
+## Demo tại một terminal khác
+
+```bash
+redis-cli -2 PING
+redis-cli -2 SET lesson "storage" EX 60
+redis-cli -2 TTL lesson
+redis-cli -2 FT.ADD doc:1 "Python và cơ sở dữ liệu"
+redis-cli -2 FT.ADD doc:2 "Dữ liệu phân tán với Python"
+redis-cli -2 --raw FT.SEARCH "python AND dữ NOT phân" WITHSCORES
+redis-cli -2 --raw FT.SUGGEST "dữ"
+redis-cli -2 EXPIRE doc:1 0
+redis-cli -2 --raw FT.SEARCH "python"
+redis-cli -2 BGREWRITEAOF
+redis-cli -2 INFO
+```
+
+Trên cơ sở dữ liệu mới, lượt tìm đầu trả `doc:1`. Sau khi xóa bằng EXPIRE, lượt tìm cuối chỉ còn `doc:2`. Khởi động lại với cùng đường dẫn AOF để kiểm tra index được dựng lại. `FT.*` là DSL của dự án. Dùng `execute_command` của redis-py để gọi trực tiếp.
+
+```python
+from redis import Redis
+
+with Redis(host="127.0.0.1", port=6379, protocol=2) as client:
+    print(client.execute_command("FT.SEARCH", "python", "WITHSCORES"))
+```
+
+## Bảng theo dõi và bản sao
+
+```bash
+uv run --group dashboard uvicorn dashboard.app:app --host 127.0.0.1 --port 8000
+```
+
+Mở [bảng theo dõi cục bộ](http://127.0.0.1:8000). Đổi biến môi trường `PYREDIS_PORT` và `PYREDIS_HOST` nếu cần. Bảng chỉ đọc INFO và tìm kiếm, không có endpoint chuyển tiếp lệnh tùy ý. [Ảnh trên điện thoại](docs/dashboard-mobile.png).
+
+![Dashboard đọc dữ liệu thật từ server thử nghiệm](docs/dashboard.png)
+
+Trong terminal riêng, tạo node phụ đọc từ node chính đang chạy. Khi liên kết mất, node phụ từ chối đọc sau khi phát hiện và tự tải lại snapshot. Không dùng cùng tệp nhật ký cho hai tiến trình.
+
+```bash
+uv run pyredisearch --port 6380 --replicaof 127.0.0.1 6379
+```
+
+```bash
+redis-cli -2 -p 6380 INFO
+redis-cli -2 -p 6380 FT.SEARCH python
+```
+
+## Bằng chứng kiểm thử
+
+```bash
+uv run ruff format --check .
+uv run ruff check .
+uv run mypy --strict
+uv run pytest -q
+uv run pytest -q tests/chaos tests/integration/test_transactions.py
+uv run python -m benchmarks.run --quick --runs 1
+uv run python -m benchmarks.run --runs 3
+uv run python -m benchmarks.memory
+```
+
+Benchmark dựng server riêng trên cổng tạm và kiểm nội dung phản hồi. Chaos test chỉ gửi SIGKILL đến tiến trình con do chính test tạo. Bộ test không cần Redis server cài sẵn. Xem [dữ liệu gốc](docs/benchmark-final.json).
+
+## Docker
+
+```bash
+docker compose -f docker/compose.yaml config --quiet
+docker compose -f docker/compose.yaml up -d --build --wait
+docker image inspect pyredisearch:local --format '{{.Size}}'
+docker compose -f docker/compose.yaml down
+```
+
+Dừng server chạy từ source trước khi dùng cổng 6379 cho Compose. Compose chạy node chính với UID 10001, root filesystem chỉ đọc và volume riêng cho `/data`. Dashboard chạy bên ngoài container. Cấu hình Compose đã được kiểm tra. Chưa đo kích thước hoặc chạy container trong môi trường tạo bản này.
+
+## Đọc mã
+
+| Câu hỏi | Vị trí |
+|---|---|
+| Một byte đến giữa gói TCP được giữ ở đâu? | [Đặc tả RESP2](contracts/resp2-protocol.md) · [Parser](src/pyredisearch/protocol/resp.py) |
+| Client nào được thấy dữ liệu đang đồng bộ? | [TCP](src/pyredisearch/server/tcp.py) · [Journal](src/pyredisearch/persistence/journal.py) |
+| Key biến mất thì ai gỡ chỉ mục và WATCH? | [Store](src/pyredisearch/storage/store.py) · [Sessions](src/pyredisearch/server/sessions.py) |
+| Ghi dở, CRC lỗi hay compact gặp sự cố thì sao? | [AOF v1](contracts/aof-format.md) · [Disk](src/pyredisearch/persistence/disk.py) |
+| Tại sao thứ tự kết quả thay đổi? | [DSL](contracts/search-query-dsl.md) · [Index](src/pyredisearch/search/index.py) |
+| Node đọc bị chậm được xử lý ra sao? | [Replication](contracts/replication.md) · [Mã đồng bộ](src/pyredisearch/server/replication.py) |
+
+Bản ZIP có thư mục source và một Git bundle đặt cạnh nó. Có thể làm việc ngay từ source. Nếu cần lịch sử các mốc, chạy `git clone pyredisearch.bundle pyredisearch-history` tại thư mục đã giải nén. Mỗi mốc PR tương ứng với một commit riêng. Tên mốc không biểu thị trạng thái pull request trên GitHub.
