@@ -231,3 +231,80 @@ def test_successive_frames_can_update_the_same_key(tmp_path: Path) -> None:
         replay(stream, store, repair=False)
     assert list(store.items()) == [(b"k", Value(b"three", doc=True))]
     assert set(store.index.postings) == {"three"}
+
+
+def test_journals_and_rewrites_are_private_even_with_permissive_umask(tmp_path: Path) -> None:
+    path = tmp_path / "new" / "data" / "db.aof"
+    disk = Disk(path)
+    previous = os.umask(0)
+    try:
+        disk.open(Store())
+        try:
+            assert path.parent.stat().st_mode & 0o777 == 0o700
+            assert path.parent.parent.stat().st_mode & 0o777 == 0o700
+            assert path.stat().st_mode & 0o777 == 0o600
+            assert os.fstat(disk.lock.fileno()).st_mode & 0o777 == 0o600
+            write_snapshot(disk.tmp, ((b"k", Value(b"v")),))
+            assert disk.tmp.stat().st_mode & 0o777 == 0o600
+            disk.install(len(MAGIC))
+            assert path.stat().st_mode & 0o777 == 0o600
+        finally:
+            disk.close()
+    finally:
+        os.umask(previous)
+
+
+@pytest.mark.parametrize("name", ["db.aof", "db.aof.lock"])
+@pytest.mark.parametrize("link", ["symbolic", "hard"])
+def test_refuse_linked_journal_or_lock(tmp_path: Path, name: str, link: str) -> None:
+    other = tmp_path / "other"
+    other.write_bytes(MAGIC + b"partial")
+    path = tmp_path / name
+    if link == "symbolic":
+        path.symlink_to(other)
+    else:
+        path.hardlink_to(other)
+    disk = Disk(tmp_path / "db.aof")
+    with pytest.raises(OSError):
+        disk.open(Store())
+        disk.close()
+    assert other.read_bytes() == MAGIC + b"partial"
+
+
+def test_snapshot_cannot_truncate_an_existing_file(tmp_path: Path) -> None:
+    path = tmp_path / "temp"
+    path.write_bytes(b"keep")
+    with pytest.raises(FileExistsError):
+        write_snapshot(path, ())
+    assert path.read_bytes() == b"keep"
+
+
+def test_failed_snapshot_releases_its_own_file_for_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "snapshot"
+
+    def fail(stream: object) -> None:
+        raise OSError("snapshot sync failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("pyredisearch.persistence.disk.sync", fail)
+        with pytest.raises(OSError, match="snapshot sync failed"):
+            write_snapshot(path, ())
+    assert not path.exists()
+    write_snapshot(path, ())
+    assert path.read_bytes() == MAGIC
+
+
+def test_existing_permissions_preserved_and_fifo_rejected(tmp_path: Path) -> None:
+    path = tmp_path / "journal"
+    path.write_bytes(MAGIC)
+    path.chmod(0o640)
+    disk = Disk(path)
+    disk.open(Store())
+    disk.close()
+    assert path.stat().st_mode & 0o777 == 0o640
+    path.unlink()
+    os.mkfifo(path)
+    with pytest.raises(OSError, match="regular file"):
+        disk.open(Store())

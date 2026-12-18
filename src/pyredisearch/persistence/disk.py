@@ -4,6 +4,7 @@ import fcntl
 import logging
 import os
 import shutil
+import stat
 from collections.abc import Iterable
 from pathlib import Path
 from typing import BinaryIO
@@ -28,7 +29,7 @@ def _ensure_directory(directory: Path) -> None:
         return
     if not directory.is_dir():
         _ensure_directory(directory.parent)
-        directory.mkdir(exist_ok=True)
+        directory.mkdir(mode=0o700, exist_ok=True)
     # The deepest existing directory may be from a crash just after mkdir.
     sync_directory(directory)
 
@@ -38,12 +39,29 @@ def sync(file: BinaryIO) -> None:
     os.fsync(file.fileno())
 
 
+def _private(name: str, flags: int) -> int:
+    fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise OSError("expected a regular file with a single link")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
 def write_snapshot(path: Path, snapshot: Snapshot) -> None:
-    with path.open("wb") as stream:
-        stream.write(MAGIC)
-        for key, value in snapshot:
-            stream.write(encode(((key, value),)))
-        sync(stream)
+    stream = open(path, "xb", opener=_private)
+    try:
+        with stream:
+            stream.write(MAGIC)
+            for key, value in snapshot:
+                stream.write(encode(((key, value),)))
+            sync(stream)
+    except BaseException:
+        path.unlink(missing_ok=True)
+        raise
 
 
 def replay(stream: BinaryIO, store: Store, *, repair: bool = True) -> int:
@@ -89,11 +107,15 @@ class Disk:
     def open(self, store: Store) -> int:
         if not self.path.exists():
             _ensure_directory(self.path.parent)
-        self.lock = self.path.with_name(self.path.name + ".lock").open("ab")
+        lock = self.path.with_name(self.path.name + ".lock")
+        self.lock = open(lock, "ab", opener=_private)
         try:
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.tmp.unlink(missing_ok=True)
-            self.file = self.path.open("r+b" if self.path.exists() else "w+b")
+            # Create if missing, without truncating a file that appeared concurrently.
+            self.file = open(
+                self.path, "r+b", opener=lambda name, flags: _private(name, flags | os.O_CREAT)
+            )
             try:
                 if not self.file.seek(0, os.SEEK_END):
                     self.file.write(MAGIC)
@@ -118,7 +140,7 @@ class Disk:
     def install(self, offset: int) -> int:
         # The writer is paused only for the delta and atomic handover.
         self.file.seek(offset)
-        replacement = self.tmp.open("r+b")
+        replacement = open(self.tmp, "r+b", opener=_private)
         try:
             replacement.seek(0, os.SEEK_END)
             shutil.copyfileobj(self.file, replacement, 1 << 20)

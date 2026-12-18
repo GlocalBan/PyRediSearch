@@ -81,3 +81,7 @@ uv run --group dashboard uvicorn dashboard.app:app --host 127.0.0.1 --port 8000
 Ứng dụng Python đọc tệp và xác thực với cơ sở dữ liệu. Trình duyệt không nhận mã hoặc đường dẫn tệp. Không gửi mã ra ngoài loopback nếu thiếu CA. TLS ở đây bảo vệ kết nối tới cơ sở dữ liệu. Bản thân trang HTTP không có đăng nhập. Chỉ cho người được đọc dữ liệu truy cập cổng 8000.
 
 Trang gửi truy vấn bằng POST tới `/search` với hai trường JSON `q` và `noaccents`. Các ứng dụng đang dùng GET vẫn hoạt động, nhưng nội dung có thể đi vào nhật ký URL. Kết quả trả tối đa 10 ID và điểm. Khi mở dashboard, luồng `/events` đọc INFO mỗi giây. Nếu mất kết nối, máy chủ web gửi trạng thái ngoại tuyến và nạp lại thông tin kết nối khi thử lại. Cổng giám sát hiển thị vị trí đồng bộ, số bản ghi chờ ghi AOF và số lệnh dở quá hạn.
+
+## Quyền tệp dữ liệu
+
+Dùng một thư mục riêng của tài khoản chạy dịch vụ. [Quy tắc mở nhật ký](../contracts/aof-format.md#replay-và-rewrite) áp dụng cả khi tắt xác thực. Máy chủ giới hạn quyền của tệp mới, không đổi quyền các tệp hiện có khi mở lại. Khi nâng cấp, kiểm tra cả AOF, tệp khóa và thư mục cha. Nếu AOF đang dùng đường dẫn qua liên kết tượng trưng, chuyển cấu hình sang đường dẫn tệp thật khi máy chủ đã dừng. Dùng [bản sao độc lập](backup.md) để phục hồi. Không dùng liên kết cứng tới tệp đang ghi. TLS chỉ bảo vệ đường truyền, dữ liệu trên đĩa vẫn ở dạng đọc được.
