@@ -35,5 +35,31 @@ jobs:
           docker image inspect pyredisearch:local --format '{{.Size}}'
           test "$(docker image inspect pyredisearch:local --format '{{.Size}}')" -lt 150000000
           docker compose -f docker/compose.yaml exec -T db python -c 'import os; assert os.getuid() == 10001'
+          db=$(docker compose -f docker/compose.yaml ps -q db)
+          test "$(docker inspect --format '{{.HostConfig.Memory}}' "$db")" = 805306368
+          test "$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}}' "$db")" = true
+      - name: Restore a live backup and check RESP2 with redis-cli
+        run: |
+          if ! command -v redis-cli >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends redis-tools
+          fi
+          redis-cli --version
+          test "$(redis-cli -2 --raw FT.ADD ci:doc 'Điện toán')" = OK
+          test "$(redis-cli -2 --raw FT.SEARCH 'dien toan')" = 0
+          compose=(docker compose -f docker/compose.yaml)
+          report=$("${compose[@]}" exec -T db python -m pyredisearch.backup create /data/snapshot.aof)
+          digest=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["sha256"])' <<< "$report")
+          "${compose[@]}" exec -T db python -m pyredisearch.backup check /data/snapshot.aof --sha256 "$digest"
+          "${compose[@]}" exec -T db cp /data/snapshot.aof /data/restore.aof
+          test "$(redis-cli -2 --raw FT.DEL ci:doc)" = 1
+          restored=$("${compose[@]}" run --rm --detach --no-deps --publish 127.0.0.1:6381:6379 --entrypoint python db -m pyredisearch --host 0.0.0.0 --aof /data/restore.aof)
+          trap 'docker stop "$restored" >/dev/null' EXIT
+          for attempt in {1..30}; do
+            if redis-cli -2 -p 6381 --raw PING 2>/dev/null | grep -qx PONG; then break; fi
+            sleep 1
+          done
+          test "$(redis-cli -2 -p 6381 --raw FT.SEARCH 'dien toan' NOACCENTS)" = "$(printf '1\nci:doc')"
+          test "$(redis-cli -2 --raw FT.SEARCH 'dien toan' NOACCENTS)" = 0
       - if: always()
         run: docker compose -f docker/compose.yaml down
