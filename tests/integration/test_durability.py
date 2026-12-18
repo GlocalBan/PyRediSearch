@@ -325,3 +325,42 @@ async def test_reconnect_fences_unacknowledged_history(
         for writer in writers:
             writer.close()
         await server.close()
+
+
+async def test_idle_sweep_exempts_complete_commands_waiting_for_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    journal = Journal(tmp_path / "log", "always")
+    server = Server(Database(journal=journal))
+    port = await server.start()
+    waiting, release = asyncio.Event(), asyncio.Event()
+    barrier = journal.barrier
+
+    async def pause() -> bool:
+        waiting.set()
+        await release.wait()
+        return await barrier()
+
+    monkeypatch.setattr(journal, "barrier", pause)
+    active, writer = await asyncio.open_connection("127.0.0.1", port)
+    idle, other = await asyncio.open_connection("127.0.0.1", port)
+    try:
+        async with asyncio.timeout(3):
+            writer.write(encode((b"SET", b"x", b"v")))
+            await waiting.wait()
+            other.write(encode((b"PING",)))
+            assert await idle.readline() == PONG
+            loop = asyncio.get_running_loop()
+            server.close_idle(loop.time() + 121)
+            assert await idle.read() == b""
+            release.set()
+            assert await active.readline() == OK
+            writer.write(encode((b"PING",)))
+            assert await active.readline() == PONG
+            server.close_idle(loop.time() + 121)
+            assert await active.read() == b""
+    finally:
+        release.set()
+        writer.close()
+        other.close()
+        await server.close()

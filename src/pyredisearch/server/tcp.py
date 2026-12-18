@@ -24,7 +24,7 @@ class Server:
         self.db = db
         self.clients: dict[asyncio.Task[None], asyncio.StreamWriter] = {}
         self.timer: asyncio.Task[None] | None = None
-        self.last_read: dict[asyncio.StreamWriter, float] = {}
+        self.idle_since: dict[asyncio.StreamWriter, float] = {}
         self.listener: asyncio.Server | None = None
         self.sync_listener: asyncio.Server | None = None
 
@@ -80,9 +80,12 @@ class Server:
             now = loop.time()
             if now >= next_scan:
                 next_scan = now + 1
-                for writer, last in self.last_read.items():
-                    if now - last >= 120:
-                        writer.close()
+                self.close_idle(now)
+
+    def close_idle(self, now: float) -> None:
+        for writer, last in self.idle_since.items():
+            if now - last >= 120:
+                writer.close()
 
     def accept(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, *, sync_only: bool = False
@@ -127,10 +130,6 @@ class Server:
         loop = asyncio.get_running_loop()
         try:
             while not client.closing:
-                if client.channels:
-                    self.last_read.pop(writer, None)
-                else:
-                    self.last_read[writer] = loop.time()
                 if parser.compact():
                     if frame_deadline is None:
                         frame_deadline = loop.time() + FRAME_TIMEOUT
@@ -145,7 +144,10 @@ class Server:
                         break
                 else:
                     frame_deadline = None
+                    if not client.channels:
+                        self.idle_since[writer] = loop.time()
                     chunk = await reader.read(65536)
+                    self.idle_since.pop(writer, None)
                 if not chunk:
                     break
                 parser.feed(chunk)
@@ -181,7 +183,6 @@ class Server:
                                 if request[0] != b"PY.SYNC" or parser.compact():
                                     writer.write(error("ERR expected a single PY.SYNC"))
                                     return
-                                self.last_read.pop(writer, None)
                                 await self.db.replication.stream(reader, writer, request[1:])
                                 return
                             first = False
@@ -231,7 +232,7 @@ class Server:
         except (ConnectionError, TimeoutError, ssl.SSLError):
             pass
         finally:
-            self.last_read.pop(writer, None)
+            self.idle_since.pop(writer, None)
             self.db.sessions.disconnect(client)
             writer.close()
             with suppress(ConnectionError, TimeoutError, ssl.SSLError):
