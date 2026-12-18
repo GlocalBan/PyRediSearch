@@ -53,9 +53,9 @@ with Redis(host="127.0.0.1", port=6379, protocol=2) as client:
 uv run --group dashboard uvicorn dashboard.app:app --host 127.0.0.1 --port 8000
 ```
 
-Mở [bảng theo dõi cục bộ](http://127.0.0.1:8000). Đổi biến môi trường `PYREDIS_PORT` và `PYREDIS_HOST` nếu cần. Bảng chỉ đọc INFO và tìm kiếm, không có endpoint chuyển tiếp lệnh tùy ý. [Ảnh trên điện thoại](docs/dashboard-mobile.png).
+Mở [bảng theo dõi cục bộ](http://127.0.0.1:8000). Đổi biến môi trường `PYREDIS_PORT` và `PYREDIS_HOST` nếu cần. Bảng chỉ đọc INFO và tìm kiếm. Có thể bật **Không phân biệt dấu** cho từng truy vấn. Khi node dùng ACL hoặc TLS, [cấu hình tệp mã chỉ đọc và CA](docs/access.md#bảng-theo-dõi). Chỉ mở dashboard trên máy cục bộ. [Ảnh giao diện ban đầu trên điện thoại](docs/dashboard-mobile.png).
 
-![Dashboard đọc dữ liệu thật từ server thử nghiệm](docs/dashboard.png)
+![Giao diện ban đầu đọc dữ liệu thật từ server thử nghiệm](docs/dashboard.png)
 
 Trong terminal riêng, tạo node phụ đọc từ node chính đang chạy. Khi phát hiện mất kết nối, node phụ tạm từ chối đọc và tự yêu cầu các thay đổi còn thiếu. Nếu không còn đủ lịch sử, node phụ tải lại toàn bộ. Nâng cấp node chính trước các bản sao. Không dùng cùng tệp nhật ký cho hai tiến trình.
 

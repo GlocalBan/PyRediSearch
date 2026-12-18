@@ -67,3 +67,17 @@ python3.13 -m pyredisearch.backup create "$work/tls-copy.aof" \
 Trên bản sao, thêm `--upstream-ca "$work/ca.crt"` để xác minh node chính trước khi gửi AUTH, kể cả khi kết nối lại. Cặp `--tls-cert` và `--tls-key` của bản sao chỉ cấu hình cổng nhận client của chính nó. Dùng chứng chỉ và khóa riêng của từng node. Không có chế độ bỏ qua xác minh hoặc thử lại bằng TCP thuần khi có lỗi TLS. Công cụ sao lưu cũng không tạo tệp đích khi xác minh nguồn thất bại.
 
 Các kết nối dùng [SSLContext của Python](https://docs.python.org/3.13/library/ssl.html) với TLS tối thiểu 1.2. Chứng chỉ được đọc trước khi mở dịch vụ. Khởi động lại để nạp chứng chỉ mới. Giới hạn bắt tay là 5 giây và giới hạn đóng phiên TLS là 2 giây. Số kết nối đang bắt tay chưa tính vào giới hạn phiên RESP2. Không có xác thực hai chiều bằng chứng chỉ client.
+
+## Bảng theo dõi
+
+Dùng tệp `default.token` của tài khoản chỉ đọc. Đặt `PYREDIS_TLS_CA` khi máy chủ bật TLS. Ví dụ dưới đây dành cho node có cả hai tính năng.
+
+```bash
+PYREDIS_HOST=127.0.0.1 PYREDIS_PORT=6379 \
+PYREDIS_TOKEN_FILE="$work/accounts/default.token" PYREDIS_TLS_CA="$work/ca.crt" \
+uv run --group dashboard uvicorn dashboard.app:app --host 127.0.0.1 --port 8000
+```
+
+Ứng dụng Python đọc tệp và xác thực với cơ sở dữ liệu. Trình duyệt không nhận mã hoặc đường dẫn tệp. Không gửi mã ra ngoài loopback nếu thiếu CA. TLS ở đây bảo vệ kết nối tới cơ sở dữ liệu. Bản thân trang HTTP không có đăng nhập. Chỉ cho người được đọc dữ liệu truy cập cổng 8000.
+
+Trang gửi truy vấn bằng POST tới `/search` với hai trường JSON `q` và `noaccents`. Các ứng dụng đang dùng GET vẫn hoạt động, nhưng nội dung có thể đi vào nhật ký URL. Kết quả trả tối đa 10 ID và điểm. Khi mở dashboard, luồng `/events` đọc INFO mỗi giây. Nếu mất kết nối, máy chủ web gửi trạng thái ngoại tuyến và nạp lại thông tin kết nối khi thử lại. Cổng giám sát hiển thị vị trí đồng bộ, số bản ghi chờ ghi AOF và số lệnh dở quá hạn.

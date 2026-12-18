@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from redis.asyncio import Redis
 
+from dashboard.app import events
 from pyredisearch import backup
 from pyredisearch.access import Access, generate, read_token
 from pyredisearch.protocol.resp import OK, PONG, encode
@@ -231,3 +232,21 @@ async def test_invalid_tls_config_never_starts_plaintext(args: tuple[str, ...]) 
         if process.returncode is None:
             process.terminate()
             await process.wait()
+
+
+async def test_dashboard_uses_verified_tls_for_live_info(
+    material: tuple[Path, Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cert, key, root = material
+    server = Server(Database(access=Access.load(root / "users.acl")))
+    port = await server.start(tls=server_tls(cert, key))
+    monkeypatch.setenv("PYREDIS_HOST", "127.0.0.1")
+    monkeypatch.setenv("PYREDIS_PORT", str(port))
+    monkeypatch.setenv("PYREDIS_TLS_CA", str(cert))
+    monkeypatch.setenv("PYREDIS_TOKEN_FILE", str(root / "default.token"))
+    feed = events()
+    try:
+        assert '"role": "master"' in await asyncio.wait_for(anext(feed), 3)
+    finally:
+        await feed.aclose()
+        await server.close()

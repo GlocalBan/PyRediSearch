@@ -12,8 +12,10 @@ header>div{height:72px}header b{font-size:19px;letter-spacing:-.5px}.brand{displ
 main{padding:32px 0}h1,h2,p{margin:0}h1{font-size:clamp(24px,4vw,34px);letter-spacing:-1px}h2{font-size:18px;letter-spacing:-.3px}small,label,.note,#updated{font-size:13px;color:#59706a}
 .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:22px 0 14px}.grid section{padding:20px}section{background:white;border:1px solid #dce4db;border-radius:14px;padding:24px;min-width:0}strong{display:block;font-size:clamp(23px,3.4vw,34px);letter-spacing:-1px;margin:6px 0;font-variant-numeric:tabular-nums}
 section em{font:13px system-ui;color:#5f746e;letter-spacing:0}.body{display:grid;grid-template-columns:1.3fr 1fr;gap:14px}.stats{display:grid;gap:14px}
-canvas{width:100%;height:145px;margin-top:12px;display:block}dl{margin:12px 0 0}dl div{display:flex;justify-content:space-between;border-top:1px solid #ecf0eb;padding:7px 0}dd{font-family:monospace;margin:0}
-form{gap:8px;margin:18px 0 10px}input,button{font:inherit;border-radius:8px;padding:10px 14px}input{border:1px solid #adbfba;width:100%;min-width:0}button{background:#10664f;color:#fff;cursor:pointer;font-weight:600;border:none;white-space:nowrap}button:hover{background:#134d3d}#result{margin:20px 0 10px;font-size:14px}#hits{list-style:none;padding:0;margin:0}#hits li{display:flex;gap:10px;align-items:center;padding:10px 0;border-top:1px solid #e6eae4}#hits code{flex:1;overflow-wrap:anywhere;color:#164438}#hits span{font-variant-numeric:tabular-nums;color:#167755;font-size:13px}.caption{padding:14px 0}
+canvas{width:100%;height:145px;margin-top:12px;display:block}dl{margin:12px 0 0}dl div{display:flex;justify-content:space-between;border-top:1px solid #ecf0eb;padding:7px 0}dd{font-family:monospace;margin:0;text-align:right;overflow-wrap:anywhere}dt{margin-right:12px}
+form{gap:8px;margin:18px 0 8px}.option{display:flex;align-items:center;gap:8px;min-height:36px;color:#214740;font-size:14px;cursor:pointer}
+.option input{width:18px;height:18px;margin:0;accent-color:#10664f}
+input,button{font:inherit;border-radius:8px;padding:10px 14px}input{border:1px solid #adbfba;width:100%;min-width:0}button{background:#10664f;color:#fff;cursor:pointer;font-weight:600;border:none;white-space:nowrap}button:hover{background:#134d3d}#result{margin:20px 0 10px;font-size:14px}#hits{list-style:none;padding:0;margin:0}#hits li{display:flex;gap:10px;align-items:center;padding:10px 0;border-top:1px solid #e6eae4}#hits code{flex:1;overflow-wrap:anywhere;color:#164438}#hits span{font-variant-numeric:tabular-nums;color:#167755;font-size:13px}.caption{padding:14px 0}
 @media(max-width:800px){.grid{grid-template-columns:1fr 1fr}.body{grid-template-columns:1fr}.grid section,section{padding:16px}.grid,.stats,.body{gap:10px}main{padding:20px 0}header>div{height:60px}#updated{display:none}}
 </style>
 </head>
@@ -35,6 +37,7 @@ form{gap:8px;margin:18px 0 10px}input,button{font:inherit;border-radius:8px;padd
 <section>
 <div class="row"><h2>Tìm kiếm tài liệu</h2><small>BM25</small></div>
 <form id="form"><input id="q" type="search" placeholder="Ví dụ: dữ liệu AND python" maxlength="512" aria-label="Nội dung truy vấn" required><button>Tìm kiếm</button></form>
+<label class="option"><input id="noaccents" type="checkbox" form="form">Không phân biệt dấu</label>
 <p class="note">Dùng AND, OR, NOT và ngoặc để kết hợp các từ. Kết quả hiển thị tối đa 10 ID theo điểm giảm dần.</p>
 <p id="result" role="status">Nhập truy vấn để xem ID và điểm BM25.</p>
 <ol id="hits"></ol>
@@ -64,13 +67,26 @@ source.onmessage=event=>{
  set("updated","Cập nhật lúc "+new Date().toLocaleTimeString("vi-VN"));set("rate",fmt(v.instantaneous_ops_per_sec));set("p95",fmt(v.command_p95_us));set("ram",v.used_memory<1048576?fmt(Math.ceil(v.used_memory/1024)):mib(v.used_memory));set("ram-unit",v.used_memory<1048576?"KiB":"MiB");set("budget","Giới hạn "+mib(v.maxmemory)+" MiB");set("docs",fmt(v.documents));set("terms",fmt(v.terms)+" từ khác nhau");
  values.push(v.instantaneous_ops_per_sec);if(values.length>60)values.shift();chart();
  const dl=byId("details");dl.replaceChildren();
- for(const [k,t] of [["Số khóa",fmt(v.keys)],["Khóa hết hạn / bị loại",fmt(v.expired_keys)+" / "+fmt(v.evicted_keys)],["RSS đỉnh",mib(v.peak_rss_bytes)+" MiB"],["Đồng bộ AOF",v.aof_failed?"Lỗi ghi":v.aof_fsync],["Chờ ghi",fmt(v.aof_pending_bytes)+" byte"],["Nén AOF",v.aof_rewrite_status]]){
+ const secondary=v.role==="replica";
+ const rows=[
+  ["Vai trò",secondary?(v.replica_link_up?"Bản sao đã kết nối":"Bản sao mất liên kết"):"Node chính"],
+  ["Số khóa",fmt(v.keys)],["Khóa hết hạn / bị loại",fmt(v.expired_keys)+" / "+fmt(v.evicted_keys)],
+  ["RSS đỉnh",mib(v.peak_rss_bytes)+" MiB"],["Đồng bộ AOF",v.aof_failed?"Lỗi ghi":v.aof_fsync],
+  ["Chờ ghi",fmt(v.aof_queued_frames)+" bản ghi · "+fmt(v.aof_pending_bytes)+" byte"],
+  ["Thu gọn AOF",v.aof_rewrite_status],["Vị trí đồng bộ",fmt(v.replication_offset)],
+  secondary?["Đồng bộ toàn bộ / nối tiếp",fmt(v.replica_full_syncs)+" / "+fmt(v.replica_partial_syncs)]:
+    ["Luồng đồng bộ",fmt(v.connected_replicas)],
+  ["Lệnh gửi dở quá hạn",fmt(v.request_timeouts)]];
+ for(const [k,t] of rows){
  const pair=document.createElement("div"),dt=document.createElement("dt"),dd=document.createElement("dd");dt.textContent=k;dd.textContent=t;pair.append(dt,dd);dl.append(pair)}
 };
 let ticket=0;
 byId("form").onsubmit=async event=>{
  event.preventDefault();const id=++ticket;const list=byId("hits");list.replaceChildren();set("result","Đang tìm…");
- try{const res=await fetch("/search?q="+encodeURIComponent(byId("q").value));const data=await res.json();if(id!==ticket)return;
+ try{
+ const res=await fetch("/search",{method:"POST",headers:{"Content-Type":"application/json"},
+  body:JSON.stringify({q:byId("q").value,noaccents:byId("noaccents").checked})});
+ const data=await res.json();if(id!==ticket)return;
  if(!res.ok){set("result",typeof data.detail==="string"?data.detail:"Kiểm tra lại truy vấn.");return}
  set("result",fmt(data.total)+" tài liệu phù hợp");
  data.hits.forEach((item,i)=>{const li=document.createElement("li"),code=document.createElement("code"),span=document.createElement("span");code.textContent=item.id;span.textContent=item.score.toFixed(5);li.append((i+1)+".",code,span);list.append(li)})}

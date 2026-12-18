@@ -3,24 +3,39 @@
 import asyncio
 import json
 import os
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Callable
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import FileResponse, StreamingResponse
-from redis.asyncio import Redis
+from fastapi import Body, FastAPI, HTTPException, Query
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from redis import Redis
+from redis.backoff import NoBackoff
 from redis.exceptions import RedisError, ResponseError
+from redis.retry import Retry
+
+from pyredisearch.access import read_token
 
 app = FastAPI(title="PyRediSearch", docs_url=None, redoc_url=None, openapi_url=None)
+NO_STORE = {"Cache-Control": "no-store"}
 
 
 def connect() -> Redis:
+    host = os.getenv("PYREDIS_HOST", "127.0.0.1")
+    path = os.getenv("PYREDIS_TOKEN_FILE")
+    ca = os.getenv("PYREDIS_TLS_CA")
+    if path and not ca and host not in ("127.0.0.1", "::1"):
+        raise ValueError("dashboard credentials need TLS outside loopback")
     return Redis(
-        host=os.getenv("PYREDIS_HOST", "127.0.0.1"),
+        host=host,
         port=int(os.getenv("PYREDIS_PORT", "6379")),
         protocol=2,
+        password=read_token(Path(path)).decode("ascii") if path else None,
+        ssl=bool(ca),
+        ssl_ca_certs=ca,
+        ssl_check_hostname=True,
         socket_timeout=2,
         socket_connect_timeout=1,
+        retry=Retry(NoBackoff(), 0),
     )
 
 
@@ -30,33 +45,43 @@ def index() -> FileResponse:
 
 
 async def events() -> AsyncGenerator[str]:
-    async with connect() as client:
-        while True:
+    while True:
+        try:
+            # Keep file reads, certificate loading and socket I/O off the event loop.
+            client = await asyncio.to_thread(connect)
             try:
-                status = await client.info()
-            except RedisError:
-                status = {"offline": 1}
-            yield f"data: {json.dumps(status)}\n\n"
+                while True:
+                    status = await asyncio.to_thread(client.info)
+                    yield f"data: {json.dumps(status)}\n\n"
+                    await asyncio.sleep(1)
+            finally:
+                await asyncio.to_thread(client.close)
+        except (OSError, ValueError, RedisError):
+            yield 'data: {"offline": 1}\n\n'
             await asyncio.sleep(1)
 
 
 @app.get("/events")
 async def status() -> StreamingResponse:
-    return StreamingResponse(
-        events(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"}
-    )
+    return StreamingResponse(events(), media_type="text/event-stream", headers=NO_STORE)
 
 
-@app.get("/search")
-async def search(q: str = Query(min_length=1, max_length=512)) -> dict[str, object]:
-    async with connect() as client:
-        try:
-            call: Callable[..., Awaitable[list[bytes]]] = client.execute_command
-            data = await call("FT.SEARCH", q, "WITHSCORES", "LIMIT", 0, 10)
-        except ResponseError as exc:
-            raise HTTPException(400, "Truy vấn không hợp lệ.") from exc
-        except RedisError as exc:
-            raise HTTPException(503, "Máy chủ chưa sẵn sàng.") from exc
+def _query(q: str, noaccents: bool) -> list[bytes]:
+    with connect() as client:
+        call: Callable[..., list[bytes]] = client.execute_command
+        options = ("NOACCENTS",) if noaccents else ()
+        return call("FT.SEARCH", q, *options, "WITHSCORES", "LIMIT", 0, 10)
+
+
+async def search(q: str, noaccents: bool = False) -> dict[str, object]:
+    try:
+        data = await asyncio.to_thread(_query, q, noaccents)
+    except (OSError, ValueError, RedisError) as exc:
+        if isinstance(exc, ResponseError) and str(exc).startswith(
+            ("invalid ", "expected UTF-8", "accent expansion too broad")
+        ):
+            raise HTTPException(400, "Truy vấn không hợp lệ.") from None
+        raise HTTPException(503, "Máy chủ chưa sẵn sàng.") from None
     return {
         "total": int(data[0]),
         "hits": [
@@ -64,3 +89,17 @@ async def search(q: str = Query(min_length=1, max_length=512)) -> dict[str, obje
             for i in range(1, len(data), 2)
         ],
     }
+
+
+@app.get("/search")
+async def get_search(
+    q: str = Query(min_length=1, max_length=512), noaccents: bool = False
+) -> JSONResponse:
+    return JSONResponse(await search(q, noaccents), headers=NO_STORE)
+
+
+@app.post("/search")
+async def post_search(
+    q: str = Body(min_length=1, max_length=512), noaccents: bool = Body(False)
+) -> JSONResponse:
+    return JSONResponse(await search(q, noaccents), headers=NO_STORE)
