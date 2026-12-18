@@ -18,6 +18,8 @@ Mỗi lệnh làm thay đổi dữ liệu sinh một frame chứa các hiệu �
 
 Sau yêu cầu v2 hợp lệ đầu tiên, máy chủ giữ một ID lịch sử ngẫu nhiên 16 byte và tối đa 4.096 frame gần nhất với tổng dung lượng tối đa 16 MiB. Chỉ loại frame nguyên vẹn từ đầu hàng. Một frame lớn hơn ngân sách làm rỗng cửa sổ. Giới hạn này độc lập với maxmemory của kho và áp dụng cả khi mất mọi kết nối. Mỗi máy chủ nhận tối đa bốn kết nối phát đồng thời. Hàng gửi riêng của từng kết nối cũng giới hạn 4.096 frame và 16 MiB. Nếu hàng đầy, máy chủ ngắt kết nối chậm.
 
+Trước khi áp dụng một frame, bản sao phân tích mọi tài liệu, dọn khóa đã hết hạn và tính trước dung lượng logic cuối cùng. Trừ chi phí các khóa bị thay thế hoặc xóa, cộng chi phí giá trị mới còn hạn, kể cả chỉ mục. Một lệnh xóa ở cuối frame có thể giải phóng chỗ cho lệnh thêm ở đầu frame. Nếu vượt hạn mức, giữ các khóa còn sống, điểm tìm kiếm và hạn dùng trước frame. Không chọn nạn nhân LRU ở bản sao. Bỏ con trỏ để lần kết nối sau xin ảnh đầy đủ. Giới hạn này tính theo dung lượng logic, chưa tính bộ đệm mạng và RAM tạm khi phân tích. Khi đọc AOF từ đĩa, chỉ kiểm tra dung lượng sau khi phát lại hết nhật ký vì các frame sau có thể giải phóng dung lượng.
+
 Khi phát hiện mất kết nối, bản sao trả MASTERDOWN cho truy vấn dữ liệu và thử nối lại sau 0,5 giây. PING và INFO vẫn dùng được. Không cho ghi hoặc thực thi giao dịch trên bản sao. Không nhân bản Pub/Sub. ACK của node chính không đợi bản sao nên việc đọc có thể trễ.
 
 ## Giao thức nội bộ v2

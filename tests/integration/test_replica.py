@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 from redis.asyncio import Redis
-from redis.exceptions import ReadOnlyError, ResponseError
+from redis.exceptions import MasterDownError, ReadOnlyError, ResponseError
 
 from pyredisearch.persistence.journal import Journal
 from pyredisearch.protocol.resp import encode
@@ -213,4 +213,38 @@ async def test_deltas_during_snapshot_follow_the_cut_exactly_once(
     finally:
         release.set()
         await replica.close()
+        await primary.close()
+
+
+async def test_replica_keeps_last_valid_image_until_primary_fits_again() -> None:
+    primary = Server(Database())
+    follower = Server(Database(Store(480)))
+    port = await primary.start()
+    target = await follower.start()
+    repl = follower.db.replication
+    try:
+        async with (
+            Redis(host="127.0.0.1", port=port, protocol=2) as upstream,
+            Redis(host="127.0.0.1", port=target, protocol=2) as downstream,
+        ):
+            write: Callable[..., Awaitable[object]] = upstream.execute_command
+            read: Callable[..., Awaitable[object]] = downstream.execute_command
+            await write("FT.ADD", "d", "mây")
+            repl.follow("127.0.0.1", port)
+            await eventually(lambda: repl.online)
+            assert await read("FT.SEARCH", "mây") == [1, b"d"]
+            old_store = follower.db.store
+            await write("FT.ADD", "d", "one two three")
+            await eventually(lambda: not repl.online and not repl.history)
+            assert old_store is follower.db.store and old_store.used <= old_store.budget
+            assert old_store.index.search("mây".encode())[0] == 1
+            with pytest.raises(MasterDownError, match="synchronization required"):
+                await read("FT.SEARCH", "mây")
+            await write("FT.ADD", "d", "điện")
+            await eventually(lambda: repl.online and repl.syncs == 2)
+            assert await read("FT.SEARCH", "mây") == [0]
+            assert await read("FT.SUGGEST", "di", "NOACCENTS") == ["điện".encode()]
+            assert follower.db.store.used == primary.db.store.used
+    finally:
+        await follower.close()
         await primary.close()

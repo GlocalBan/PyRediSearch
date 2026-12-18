@@ -92,6 +92,7 @@ async def test_over_budget_delta_invalidates_resume_state() -> None:
     with pytest.raises(ValueError, match="memory"):
         await link._receive(stream(manifest(True, HISTORY, 1, 1) + FIRST))
     assert not link.history and not link.online
+    assert not db.store.nodes and db.store.used == 0
     replacement = manifest(False, HISTORY, 1, 0) + OFFSET.pack(1) + END
     with pytest.raises(asyncio.IncompleteReadError):
         await link._receive(stream(replacement))
@@ -166,3 +167,37 @@ async def test_oversized_snapshot_record_is_refused_from_its_header() -> None:
     raw = manifest(False, HISTORY, 1, 1) + OFFSET.pack(1) + HEADER.pack(length, length ^ MASK, 0)
     with pytest.raises(ValueError, match="oversized snapshot"):
         await Database().replication._receive(stream(raw))
+
+
+async def test_rejected_delta_leaves_live_data_index_and_counters_untouched() -> None:
+    db = Database(Store(480, clock=lambda: 100))
+    link = db.replication
+    link.history = HISTORY
+    db.store.put(b"d", Value("mây".encode(), True, 500), replay=True)
+    before = list(db.store.items()), db.store.used, db.store.timed
+    invalidations: list[bytes] = []
+    db.store.invalidate = invalidations.append
+    frame = encode(((b"d", None), (b"x", Value(b"one two three", True))))
+    with pytest.raises(ValueError, match="memory"):
+        await link._receive(stream(manifest(True, HISTORY, 1, 1) + OFFSET.pack(1) + frame))
+    assert not link.history and link.offset == link.deltas == 0
+    assert (list(db.store.items()), db.store.used, db.store.timed) == before
+    assert db.store.index.trie.suggest(b"ma", 1, noaccents=True) == ["mây".encode()]
+    assert not invalidations
+
+
+async def test_check_combined_delta_cost_after_all_removals_and_expiry() -> None:
+    now = 10
+    db = Database(Store(400, clock=lambda: now))
+    link = db.replication
+    link.history = HISTORY
+    db.store.apply(((b"x", Value(b"old")), (b"y", Value(b"old", until=20))))
+    now = 20
+    body = Value(b"new", doc=True)
+    frame = encode(((b"z", body), (b"x", None), (b"drop", Value(b"x" * 500, until=20))))
+    raw = manifest(True, HISTORY, 1, 1) + OFFSET.pack(1) + frame + OFFSET.pack(1) + END
+    with pytest.raises(asyncio.IncompleteReadError):
+        await link._receive(stream(raw))
+    assert link.online and link.offset == 1 and link.partials == 1
+    assert dict(db.store.items()) == {b"z": body}
+    assert db.store.used == 128 + 1 + 3 + 96 + 3 * 16

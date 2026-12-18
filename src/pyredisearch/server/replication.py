@@ -205,14 +205,6 @@ class Replication:
                 logging.warning("Replication link down (%s), reconnecting", exc)
             await asyncio.sleep(0.5)
 
-    @staticmethod
-    def _apply(store: Store, effects: Effects) -> None:
-        store.apply(effects)
-        if store.used > store.budget:
-            store.expire_due()
-            if store.used > store.budget:
-                raise ValueError("insufficient replica memory")
-
     async def _receive(self, reader: asyncio.StreamReader) -> None:
         partial, history, target, count = await read_manifest(reader)
         if partial:
@@ -221,7 +213,7 @@ class Replication:
         else:
             staging = Store(self.db.store.budget, clock=self.db.store.clock)
             async for record in read_snapshot(reader, target, count, staging.budget):
-                self._apply(staging, record)
+                staging.apply(record, check_budget=True)
                 del record
             staging.expire_due()
             staging.invalidate = self.db.sessions.invalidate
@@ -246,9 +238,9 @@ class Replication:
             if seq != self.offset + 1:
                 raise ValueError("replication sequence mismatch")
             try:
-                self._apply(self.db.store, effects)
+                self.db.store.apply(effects, check_budget=True)
             except ValueError:
-                # An over-budget change may already be in memory. Require a clean snapshot.
+                # Retry with the current snapshot instead of replaying an unusable delta.
                 self.history, self.offset = b"", 0
                 raise
             del effects

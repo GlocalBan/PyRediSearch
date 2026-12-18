@@ -28,6 +28,13 @@ class Value:
 type Effects = tuple[tuple[bytes, Value | None], ...]
 
 
+def _cost(key: bytes, value: Value, terms: Counter[str] | None) -> int:
+    cost = 128 + len(key) + len(value.data)
+    if terms:
+        cost += sum(96 + 16 * len(word) for word in terms)
+    return cost
+
+
 class Node:
     __slots__ = ("cost", "key", "next", "prev", "value")
 
@@ -145,9 +152,7 @@ class Store:
         self._put(key, value, terms, replay=replay)
 
     def _put(self, key: bytes, value: Value, terms: Counter[str] | None, *, replay: bool) -> None:
-        cost = 128 + len(key) + len(value.data)
-        if terms:
-            cost += sum(96 + 16 * len(word) for word in terms)
+        cost = _cost(key, value, terms)
         if cost > self.budget and not replay:
             raise CommandError("OOM value exceeds maxmemory")
         if (old := self.nodes.get(key)) is not None:
@@ -168,13 +173,27 @@ class Store:
         self._timer(node)
         self.invalidate(key)
 
-    def apply(self, effects: Effects) -> None:
+    def apply(self, effects: Effects, *, check_budget: bool = False) -> None:
         # Analyze before changing any key, including documents that expired in transit.
         docs = {
             key: analyze(value.data) for key, value in effects if value is not None and value.doc
         }
+        if check_budget and self.timers:
+            self.expire_due()
+        now = self.clock()
+        if check_budget:
+            # A delta contains one final effect per key. A late deletion can fund an
+            # earlier insertion, so check the net cost before mutating any live key.
+            projected = self.used
+            for key, value in effects:
+                if (old := self.nodes.get(key)) is not None:
+                    projected -= old.cost
+                if value is not None and (not value.until or value.until > now):
+                    projected += _cost(key, value, docs.get(key))
+            if projected > self.budget:
+                raise ValueError("insufficient replica memory")
         for key, value in effects:
-            if value is None or (value.until and value.until <= self.clock()):
+            if value is None or (value.until and value.until <= now):
                 if (old := self.nodes.get(key)) is not None:
                     self._remove(old, track=False)
             else:
