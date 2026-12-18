@@ -3,7 +3,17 @@ import math
 from collections import Counter
 from collections.abc import Iterator, KeysView
 
-from pyredisearch.search.query import VARIANTS, Expr, Not, Query, SearchError, positive, term, text
+from pyredisearch.search.query import (
+    FOLD,
+    VARIANTS,
+    Expr,
+    Not,
+    Query,
+    SearchError,
+    positive,
+    term,
+    text,
+)
 
 type Postings = dict[str, dict[bytes, int]]
 MAX_VISITS = 4096
@@ -45,20 +55,45 @@ class Trie:
         for char in sorted(self.children):
             yield from self.children[char].words(prefix + char)
 
-    def suggest(self, raw: bytes, count: int) -> list[bytes]:
+    def variants(self, word: str, visits: int) -> tuple[list[tuple["Trie", str]], int]:
+        # Explore only live prefixes, sharing the budget across all query terms.
+        level: list[tuple[Trie, str]] = [(self, "")]
+        for char in word:
+            children = []
+            for node, prefix in level:
+                for candidate in VARIANTS.get(char, char):
+                    child = node.children.get(candidate)
+                    if child is not None:
+                        visits -= 1
+                        if visits < 0:
+                            raise SearchError(TOO_BROAD)
+                        children.append((child, prefix + candidate))
+            level = children
+            if not level:
+                break
+        return level, visits
+
+    def suggest(self, raw: bytes, count: int, *, noaccents: bool = False) -> list[bytes]:
         if len(raw) > 512 or not 1 <= count <= 100:
             raise SearchError("ERR invalid suggestion request")
         prefix = term(text(raw))
-        node = self
-        for char in prefix:
-            if char not in node.children:
-                return []
-            node = node.children[char]
+        if noaccents:
+            roots, _ = self.variants(prefix.translate(FOLD), MAX_VISITS)
+            # Equal-length prefixes give disjoint, contiguous ranges of sorted words.
+            roots.sort(key=lambda item: item[1])
+        else:
+            node = self
+            for char in prefix:
+                if char not in node.children:
+                    return []
+                node = node.children[char]
+            roots = [(node, prefix)]
         result = []
-        for word in node.words(prefix):
-            result.append(word.encode())
-            if len(result) == count:
-                break
+        for node, spelling in roots:
+            for word in node.words(spelling):
+                result.append(word.encode())
+                if len(result) == count:
+                    return result
         return result
 
 
@@ -94,20 +129,7 @@ class Index:
         result: Postings = {}
         visits, remaining = MAX_VISITS, MAX_MERGE
         for word in words:
-            level = [(self.trie, "")]
-            for char in word:
-                children = []
-                for node, prefix in level:
-                    for candidate in VARIANTS.get(char, char):
-                        child = node.children.get(candidate)
-                        if child is not None:
-                            visits -= 1
-                            if visits < 0:
-                                raise SearchError(TOO_BROAD)
-                            children.append((child, prefix + candidate))
-                level = children
-                if not level:
-                    break
+            level, visits = self.trie.variants(word, visits)
             variants = [self.postings[key] for node, key in level if node.terminal]
             if len(variants) == 1:
                 result[word] = variants[0]

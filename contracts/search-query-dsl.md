@@ -5,7 +5,7 @@
 | `FT.ADD id text [EX s hoặc PX ms]` | `+OK`. Upsert trong cùng keyspace với SET |
 | `FT.DEL id` | 1 hoặc 0. Nếu gặp key chuỗi trả WRONGTYPE |
 | `FT.SEARCH "query" [WITHSCORES] [NOACCENTS] [LIMIT offset count]` | mảng phẳng `[tổng, id, …]` hoặc `[tổng, id, điểm, …]`. ID và điểm là bulk, tổng là integer |
-| `FT.SUGGEST prefix [count]` | mảng từ UTF-8 theo thứ tự từ điển, chỉ gồm từ còn posting |
+| `FT.SUGGEST prefix [NOACCENTS] [count]` | mảng từ UTF-8 theo thứ tự từ điển, chỉ gồm từ còn posting |
 
 Tài liệu UTF-8 tối đa 65.536 byte và 4.096 token. Dùng NFC, casefold và tách chuỗi ký tự chữ hoặc số Unicode, giữ dấu và loại dấu gạch dưới. Độ dài từ tối đa 64 code point. Không tự đồng nhất `ma` với `má`. Đây là mức token theo âm tiết cho tiếng Việt. ID dạng bytes, không giải mã. Không có bước tạo schema.
 
@@ -21,7 +21,9 @@ Toán tử viết hoa, ngoặc có thể liền từ. Mặc định hai từ đ�
 
 `NOACCENTS` cho phép gõ thiếu dấu tiếng Việt. Ví dụ `FT.SEARCH "dien NOT thoai" NOACCENTS` khớp “điện” và loại “điện thoại”. Có thể đặt `NOACCENTS` trước hoặc sau `WITHSCORES`. Mỗi tùy chọn chỉ xuất hiện một lần và đứng trước `LIMIT`. Tên tùy chọn không phân biệt hoa thường. Các toán tử trong câu hỏi vẫn theo ngữ pháp trên.
 
-Sau NFC và casefold, các nhóm nguyên âm tiếng Việt có cùng chữ cái cơ sở được gộp, kể cả biến thể ă, â, ê, ô, ơ, ư. Chữ đ gộp với d. Ký tự ngoài bảng này được giữ lại. Các từ trùng sau gộp chỉ chấm một lần. Cộng tf của các cách viết trong một tài liệu, tính df trên tập ID phân biệt, giữ nguyên độ dài tài liệu. Áp dụng cho cả từ bị phủ định. Văn bản, gợi ý, nội dung nhật ký và chế độ mặc định giữ nguyên.
+Sau NFC và casefold, các nhóm nguyên âm tiếng Việt có cùng chữ cái cơ sở được gộp, kể cả biến thể ă, â, ê, ô, ơ, ư. Chữ đ gộp với d. Ký tự ngoài bảng này được giữ lại. Các từ trùng sau gộp chỉ chấm một lần. Cộng tf của các cách viết trong một tài liệu, tính df trên tập ID phân biệt, giữ nguyên độ dài tài liệu. Áp dụng cho cả từ bị phủ định. Văn bản, nội dung nhật ký và chế độ mặc định giữ nguyên.
+
+Với `FT.SUGGEST`, đặt `NOACCENTS` sau tiền tố và trước số lượng. Ví dụ `FT.SUGGEST "di" NOACCENTS 5` có thể trả về cả “di” và “điện”. Chỉ đối chiếu tiền tố theo dạng không dấu. Trả về mỗi cách viết đã chuẩn hóa một lần, giữ dấu, sắp tăng theo mã Unicode rồi lấy tối đa số lượng yêu cầu. Giới hạn mở rộng 4.096 cạnh áp dụng cho toàn bộ tiền tố trước khi trả gợi ý. Không cộng tần suất hay xếp hạng theo độ phổ biến.
 
 Máy chủ chỉ dò những nhánh có sẵn trong trie. Mỗi truy vấn cho phép tối đa 4.096 lượt đi qua cạnh khớp, tổng cộng 262.144 cặp từ và ID đầu vào cho các nhóm cần gộp nhiều cách viết. Nhóm chỉ có một cách viết dùng trực tiếp danh sách sẵn có. Vượt một trong hai giới hạn trả `-ERR accent expansion too broad`, không trả kết quả một phần.
 

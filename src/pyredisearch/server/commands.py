@@ -28,7 +28,7 @@ ARITIES = {
     b"FT.ADD": (2, 4),
     b"FT.DEL": (1, 1),
     b"FT.SEARCH": (1, 6),
-    b"FT.SUGGEST": (1, 2),
+    b"FT.SUGGEST": (1, 3),
     b"SET": (2, 4),
     b"GET": (1, 1),
     b"DEL": (1, 255),
@@ -351,8 +351,13 @@ class Database:
                 return self.search(args)
             case b"FT.SUGGEST":
                 s.expire_due()
-                count = number(args[1]) if len(args) == 2 else 10
-                return array(map(bulk, s.index.trie.suggest(args[0], count)))
+                noaccents = len(args) > 1 and args[1].upper() == b"NOACCENTS"
+                count_args = args[2:] if noaccents else args[1:]
+                if len(count_args) > 1:
+                    raise CommandError(SYNTAX)
+                count = number(count_args[0]) if count_args else 10
+                terms = s.index.trie.suggest(args[0], count, noaccents=noaccents)
+                return array(map(bulk, terms))
             case b"FT.DEL":
                 value = s.get(args[0])
                 if value and not value.doc:

@@ -31,17 +31,21 @@ async def test_index_after_restart(tmp_path: Path) -> None:
                         await r.get("x")
                     with pytest.raises(ResponseError):
                         await call("FT.ADD", "y", b"\xff")
+                    assert await call("FT.SUGGEST", "no", "NOACCENTS") == ["nội".encode()]
                     await call("BGREWRITEAOF")
                     now += 1001
                 assert await call("FT.SEARCH", "hà") == [1, b"y"]
                 assert await call("FT.SEARCH", "nội") == [0]
                 assert await call("FT.SEARCH", "ha", "NOACCENTS") == [1, b"y"]
                 assert await call("FT.SEARCH", "noi", "NOACCENTS") == [0]
+                assert await call("FT.SUGGEST", "no", "NOACCENTS") == []
+                assert await call("FT.SUGGEST", "ha", "NOACCENTS") == ["hà".encode()]
                 assert await call("FT.SUGGEST", "g") == [b"giang"]
                 if round_no:
                     assert await call("FT.DEL", "y") == 1
                     assert await call("FT.SEARCH", "ha", "NOACCENTS") == [0]
                     assert await call("FT.SUGGEST", "g") == []
+                    assert await call("FT.SUGGEST", "ha", "NOACCENTS") == []
         finally:
             await server.close()
 
@@ -70,5 +74,17 @@ async def test_noaccents_options_and_isolation() -> None:
                     await call("FT.SEARCH", "dien", *invalid)
             assert await call("FT.SEARCH", "dieN") == [0]
             assert await call("FT.SUGGEST", "di") == []
+            assert await call("FT.SUGGEST", "di", "noaccents") == ["điện".encode()]
+            assert await call("FT.SUGGEST", "ma", "NOACCENTS", 1) == ["máy".encode()]
+            assert await call("FT.SUGGEST", "m", 2) == ["máy".encode(), "mây".encode()]
+            for options in (
+                ("NOACCENTS", "NOACCENTS"),
+                ("NOACCENTS", 0),
+                ("NOACCENTS", 101),
+                (1, "NOACCENTS"),
+                ("bogus", 1),
+            ):
+                with pytest.raises(ResponseError):
+                    await call("FT.SUGGEST", "ma", *options)
     finally:
         await server.close()

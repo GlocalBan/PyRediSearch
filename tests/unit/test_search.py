@@ -190,3 +190,37 @@ def test_folded_vietnamese_vowels_and_operator_boundaries() -> None:
     assert s.index.search("ñ".encode(), noaccents=True)[0] == 1
     assert s.index.search(b"NOT nonexistent", noaccents=True)[0] == 2
     assert s.index.matches("á") == {b"a"}
+
+
+def test_suggest_matches_prefix_only_and_keeps_distinct_spellings() -> None:
+    s = Store()
+    s.put(b"x", doc("dạ Đá đà da đa Đà đào dancing"))
+    s.put(b"y", doc("DẠ đá dê"))
+    suggest = s.index.trie.suggest
+    words = sorted("dạ đá đà da đa đào dancing".split())
+    for prefix in ("da", "ĐA", normalize("NFD", "DẠ")):
+        for count in (1, 3, 10, 100):
+            expected = [word.encode() for word in words[:count]]
+            assert suggest(prefix.encode(), count, noaccents=True) == expected
+    assert suggest(b"da", 10) == [b"da", b"dancing"]
+    assert suggest(b"daoo", 10, noaccents=True) == []
+    s.put(b"x", Value(b"string"))
+    assert suggest(b"da", 10, noaccents=True) == ["dạ".encode(), "đá".encode()]
+    s.delete(b"y")
+    assert suggest(b"da", 10, noaccents=True) == []
+
+
+def test_folded_suggest_checks_entire_prefix_budget_before_emitting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = Store()
+    s.put(b"x", doc("ma má me mè"))
+    monkeypatch.setattr(index, "MAX_VISITS", 2)
+    suggest = s.index.trie.suggest
+    with pytest.raises(SearchError, match="too broad"):
+        suggest(b"ma", 1, noaccents=True)
+    assert suggest(b"ma", 1) == [b"ma"]
+    assert suggest(b"m", 1, noaccents=True) == [b"ma"]
+    for invalid in (b"ma ma", b"", b"\xff", b"a" * 65, b"x" * 513):
+        with pytest.raises(SearchError):
+            suggest(invalid, 1, noaccents=True)
