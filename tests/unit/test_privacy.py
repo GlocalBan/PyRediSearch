@@ -47,7 +47,17 @@ def test_install_preserves_git_identity(tmp_path: Path, monkeypatch: pytest.Monk
     assert git("config", "user.email").strip() == b"example" + b"@example.invalid"
 
 
-@pytest.mark.parametrize("path", ["AGENTS.md", ".agents/memory/item.md", ".codex/config.toml"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        "AGENTS.md",
+        ".agents/memory/item.md",
+        ".codex/config.toml",
+        ".pyraof-abcd",
+        "snap/db.aof.rewrite",
+        "snapshot.aof.lock",
+    ],
+)
 def test_local_files_stay_private(
     path: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

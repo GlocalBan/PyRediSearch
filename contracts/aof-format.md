@@ -32,3 +32,13 @@ Mỗi lần mở AOF, worker phải đồng bộ thư mục chứa tệp trướ
 2. Ở ranh giới lệnh, chụp tham chiếu đến giá trị bất biến. Lưu offset tương ứng của log cũ tại writer. Worker ghi ảnh vào tệp tạm cùng thư mục trong khi cho phép ghi mới vào log cũ.
 3. Khi writer tuần tự chuyển file, chép đuôi từ offset kể trên, flush, fsync, `os.replace` rồi fsync thư mục. Ghi mới sau đó dùng file mới. Trước thay tên có thể bỏ tệp tạm mà vẫn đọc được log cũ. Khóa tiến trình riêng phải vẫn còn hiệu lực qua lần thay tên.
 4. Kiểm chứng bằng truncate từng vị trí, đảo bit, ghi đồng thời với rewrite, SIGKILL sau ACK và replay 100.000 lệnh. SIGKILL không mô phỏng mất điện. Khi đánh giá không đếm lệnh còn trên đường truyền vào mẫu ACK và không dùng key bị TTL hay LRU loại.
+
+## Sao lưu và kiểm tra
+
+`python -m pyredisearch.backup create` yêu cầu ảnh toàn bộ qua [giao thức v2](replication.md) trên loopback. Thời điểm chốt ảnh và offset do node chính xác định. Chỉ thu các giá trị sống tại mốc đó, không ghi các delta sau mốc. Khi node chính có AOF, ảnh chỉ bắt đầu được gửi sau khi đạt điều kiện ACK của chế độ hiện tại. Công cụ cũng hoạt động với node chính chạy thuần RAM. Bản sao chỉ đọc không nhận vai trò nguồn.
+
+Công cụ tạo tệp tạm riêng trong thư mục đích, kiểm tra thứ tự, CRC và mốc cuối, đồng bộ đĩa rồi đọc lại để dựng thử kho cùng chỉ mục. SHA-256 của tệp phải khớp dữ liệu đã nhận. Liên kết cứng tên đích chỉ được tạo khi các bước này thành công. Nếu một tiến trình khác đã tạo tên đích, giữ nguyên tệp của tiến trình đó. Sau khi bỏ tên tạm, công cụ gọi fsync thư mục. Lỗi tại bước cuối có thể để lại tệp hoàn chỉnh nhưng chưa xác nhận được độ bền của tên. Kiểm tra tệp đó và chọn tên mới khi thử lại.
+
+`check` mở tệp chỉ đọc và từ chối cả frame cuối dở dang. Không sửa chữa hoặc tạo tệp khóa. Cần bản ghi SHA-256 độc lập để phát hiện trường hợp mất trọn một hoặc nhiều frame ở cuối mà phần còn lại vẫn hợp lệ. SHA-256 không xác nhận danh tính nguồn. Dùng thư mục riêng trên hệ thống tệp POSIX hỗ trợ liên kết cứng. Chỉ kiểm tra ảnh tĩnh từ nguồn tin cậy.
+
+Xem [quy trình tạo bản sao và phục hồi thử](../docs/backup.md).

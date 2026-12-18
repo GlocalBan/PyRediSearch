@@ -68,6 +68,10 @@ redis-cli -2 -p 6380 INFO
 redis-cli -2 -p 6380 FT.SEARCH python
 ```
 
+## Sao lưu khi máy chủ đang chạy
+
+[Quy trình sao lưu và phục hồi thử](docs/backup.md) dùng `python -m pyredisearch.backup create` để lấy ảnh từ node chính trên loopback. Công cụ thử đọc lại dữ liệu và dựng chỉ mục trước khi tạo tên đích. Dùng `check --sha256` để xác minh một bản sao mà không sửa tệp. Cần tên đích mới trong thư mục có sẵn.
+
 ## Bằng chứng kiểm thử
 
 ```bash

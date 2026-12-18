@@ -45,7 +45,7 @@ def write_snapshot(path: Path, snapshot: Snapshot) -> None:
         sync(stream)
 
 
-def replay(stream: BinaryIO, store: Store) -> int:
+def replay(stream: BinaryIO, store: Store, *, repair: bool = True) -> int:
     stream.seek(0)
     if stream.read(len(MAGIC)) != MAGIC:
         raise CorruptLog("bad AOF magic or version")
@@ -65,6 +65,8 @@ def replay(stream: BinaryIO, store: Store) -> int:
     if store.used > store.budget:
         raise ValueError("recovered data exceed maxmemory")
     if stream.tell() != start:
+        if not repair:
+            raise CorruptLog("incomplete AOF tail")
         logging.warning("Truncating incomplete AOF tail at byte %d", start)
         stream.truncate(start)
         stream.seek(start)

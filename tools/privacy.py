@@ -24,7 +24,8 @@ APPROVED = {
 }
 DENIED = re.compile(
     r"(?i)(^|/)(?:\.env(?:\..*)?|\.ssh|\.aws|\.gnupg|\.netrc|\.git-credentials|private|"
-    r"data|id_rsa|id_ed25519|.*(?:credential|secret).*|.*\.(?:env|aof|db|log|key|pem|"
+    r"data|\.pyraof-.*|.*\.aof\..*|id_rsa|id_ed25519|.*(?:credential|secret).*|"
+    r".*\.(?:env|aof|db|log|key|pem|"
     r"sqlite3?|p12|pfx|bak|kdbx|bundle|zip))(?:/|$)"
 )
 RULES = {

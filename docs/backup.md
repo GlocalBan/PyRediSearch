@@ -1,0 +1,41 @@
+# Sao lưu khi đang phục vụ và phục hồi thử
+
+Cần một node chính PyRediSearch hỗ trợ đồng bộ v2 trên máy cục bộ. Chạy các lệnh từ thư mục dự án bằng Python 3.13 trở lên. Ví dụ giữ dữ liệu ngoài kho mã và dùng một thư mục riêng cho mỗi lần sao lưu.
+
+## Tạo bản sao
+
+```bash
+export PYTHONPATH=src
+backup_dir=$(mktemp -d)
+python3.13 -m pyredisearch.backup create "$backup_dir/snapshot.aof" --port 6379 > "$backup_dir/report.json"
+cat "$backup_dir/report.json"
+```
+
+Chỉ tiếp tục khi lệnh trả mã 0. Giữ tệp JSON ở nơi tin cậy riêng với bản sao. Báo cáo có kích thước tệp, SHA-256, số khóa và tài liệu còn sống lúc dựng thử, số byte logic và offset tại thời điểm chụp. Nếu cơ sở dữ liệu lớn hơn ngân sách mặc định 256 MiB, truyền cùng `--maxmemory` tính bằng byte khi tạo, kiểm tra và chạy thử.
+
+Lệnh `create` dùng một kết nối đồng bộ trong số bốn kết nối tối đa. Lần yêu cầu v2 đầu tiên bật cửa sổ lịch sử trên máy chủ, tối đa 16 MiB. Máy chủ giữ tham chiếu đến dữ liệu đang truyền. Tiến trình sao lưu cần RAM cho một lần dựng thử đầy đủ và đủ chỗ đĩa cho ảnh mới. Nếu bị ngắt trước khi nhận đủ ảnh, lệnh thất bại. Dùng tên tệp mới khi chạy lại và giữ bản gần nhất đã kiểm tra. Thư mục tạm trong ví dụ có thể bị hệ điều hành dọn, hãy lưu bản sao dài hạn ở nơi khác.
+
+## Kiểm tra và khởi động bản phục hồi riêng
+
+```bash
+expected=$(python3.13 -c 'import json, sys; print(json.load(sys.stdin)["sha256"])' < "$backup_dir/report.json")
+python3.13 -m pyredisearch.backup check "$backup_dir/snapshot.aof" --sha256 "$expected"
+```
+
+Khi lệnh kiểm tra thành công, sao chép tệp sang một thư mục mới và dùng cổng chưa có dịch vụ nào lắng nghe. Ví dụ dùng cổng 6381.
+
+```bash
+drill=$(mktemp -d)
+cp "$backup_dir/snapshot.aof" "$drill/appendonly.aof" &&
+python3.13 -m pyredisearch --port 6381 --aof "$drill/appendonly.aof" --fsync always
+```
+
+Trong terminal khác, kiểm số khóa, truy vấn đặc trưng và TTL đã biết. Thay `example` và câu tìm bằng dữ liệu có thật trong ứng dụng.
+
+```bash
+redis-cli -2 -p 6381 DBSIZE
+redis-cli -2 -p 6381 TTL example
+redis-cli -2 -p 6381 FT.SEARCH "du lieu" NOACCENTS
+```
+
+TTL giữ hạn tuyệt đối nên số khóa có thể giảm theo thời gian dù SHA-256 của ảnh vẫn đúng. Dừng tiến trình phục hồi bằng Ctrl+C. Chỉ mở bản chép để chạy thử vì máy chủ có thể nối thêm dữ liệu hoặc xử lý phần đuôi khi khởi động. Mỗi lần chạy lại quy trình cần thư mục mới. Tệp báo cáo và bản sao có thể chứa thông tin riêng của ứng dụng, không đưa chúng vào Git.
