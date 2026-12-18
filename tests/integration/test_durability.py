@@ -45,6 +45,8 @@ async def test_fsync_does_not_block_ping_or_leak_early_ack(
             r2, w2 = await asyncio.open_connection("127.0.0.1", port)
             w1.write(encode((b"SET", b"x", b"v")))
             await started.wait()
+            assert journal.pending > 0
+            assert b"aof_queued_frames:0\r\n" in server.db.info()
             ack = asyncio.create_task(r1.readline())
             w2.write(encode((b"PING",)))
             assert await r2.readline() == PONG
@@ -240,4 +242,20 @@ async def test_failed_journal_clears_watch_and_preserves_pipeline(tmp_path: Path
             assert not server.db.store.get(b"k")
     finally:
         writer.close()
+        await server.close()
+
+
+async def test_info_reports_queued_frames(tmp_path: Path) -> None:
+    journal = Journal(tmp_path / "log", "always")
+    server = Server(Database(journal=journal))
+    port = await server.start()
+    try:
+        async with Redis(host="127.0.0.1", port=port, protocol=2) as client:
+            assert (await client.info())["aof_queued_frames"] == 0
+            journal.submit(((b"x", Value(b"v")),))
+            assert b"aof_queued_frames:1\r\n" in server.db.info()
+            assert await journal.barrier()
+            info = await client.info()
+            assert info["aof_queued_frames"] == info["aof_pending_bytes"] == 0
+    finally:
         await server.close()

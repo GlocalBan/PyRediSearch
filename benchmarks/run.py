@@ -23,7 +23,7 @@ from pyredisearch.storage.store import Value
 
 
 @contextmanager
-def server(path: Path, mode: str) -> Iterator[tuple[int, float]]:
+def server(path: Path, mode: str) -> Iterator[tuple[int, float, int]]:
     start = perf_counter()
     proc = subprocess.Popen(
         [sys.executable, "-m", "pyredisearch", "--port", "0", "--aof", str(path), "--fsync", mode],
@@ -34,12 +34,20 @@ def server(path: Path, mode: str) -> Iterator[tuple[int, float]]:
         ready = proc.stdout.readline()
         if not ready.startswith(b"READY "):
             raise RuntimeError("server failed to start")
-        yield int(ready.split()[2]), perf_counter() - start
+        yield int(ready.split()[2]), perf_counter() - start, proc.pid
     finally:
         proc.terminate()
-        proc.wait(timeout=15)
-        if proc.stdout:
-            proc.stdout.close()
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            raise
+        finally:
+            if proc.stdout:
+                proc.stdout.close()
+    if proc.returncode:
+        raise RuntimeError(f"server exited with status {proc.returncode}")
 
 
 def stats(ns: list[int]) -> dict[str, float]:
@@ -151,7 +159,7 @@ def replay(path: Path, n: int, runs: int) -> list[float]:
     times = []
     for _ in range(runs):
         with (
-            server(path, "always") as (port, elapsed),
+            server(path, "always") as (port, elapsed, _),
             Redis(host="127.0.0.1", port=port, protocol=2) as r,
         ):
             assert r.dbsize() == n
@@ -175,13 +183,13 @@ def main() -> None:
         root = Path(temp)
         for run in range(args.runs):
             for depth in (1, 4, 16):
-                with server(root / f"kv{run}-{depth}", args.fsync) as (port, _):
+                with server(root / f"kv{run}-{depth}", args.fsync) as (port, _, _):
                     result = asyncio.run(load(port, 50, depth, 64 if args.quick else 1024))
                     with Redis(host="127.0.0.1", port=port, protocol=2) as client:
                         result["peak_rss_bytes"] = client.info()["peak_rss_bytes"]
                     result["run"] = run + 1
                     kv.append(result)
-        with server(root / "search", args.fsync) as (port, _):
+        with server(root / "search", args.fsync) as (port, _, _):
             queries = search(port, size, 10 if args.quick else 120)
         recovery = replay(root / "replay", n, args.runs)
     print(

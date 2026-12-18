@@ -82,3 +82,11 @@ Mỗi ô là trung vị của ba lượt. Dùng cùng chương trình đo với 
 ## 6. Cách diễn giải số đo
 
 Dashboard hiển thị thời gian thực thi lệnh trong RAM của tối đa 2.048 mẫu gần nhất. Benchmark KV đo từ lúc gửi tới khi đọc xong phản hồi. Chỉ số trong RAM loại trừ chờ đĩa, phần lớn chi phí mạng và chờ trước khi phân phối lệnh. Thao tác INFO định kỳ tự phát sinh lưu lượng. Chỉ dùng số từ phía client cho mục tiêu latency đầu cuối.
+
+## 7. Thử tải kéo dài và phục hồi bản sao nhật ký
+
+Trên Linux, chạy thử nhanh với `uv run python -m benchmarks.soak --seconds 10 --interval 3 --fsync always`. Để theo dõi trong hai giờ, dùng `uv run python -m benchmarks.soak --seconds 7200 --interval 60`. Mặc định là `everysec`. Mỗi lượt tự tạo một máy chủ loopback và thư mục tạm riêng. Kết quả là từng dòng JSON để giữ được các mẫu nếu lượt chạy bị ngắt.
+
+Chương trình thay vòng 1.024 tài liệu, mỗi lần ghi tạo 32 từ riêng biệt. Mỗi lô gồm 16 lần ghi và một INFO, nghỉ 100 ms giữa các lô. Đỉnh số frame chờ và số byte chưa ghi chỉ tính trên các mẫu INFO trong khoảng vừa qua. RSS hiện tại đọc từ `/proc/<pid>/statm` của tiến trình máy chủ. Tốc độ tăng kích thước tệp là chênh lệch ròng, có thể âm sau thu gọn.
+
+Mỗi khoảng đo kiểm tra số khóa, tài liệu, từ và ID trả về cho từ đầu tiên của từng phiên bản còn sống. Sau đó yêu cầu BGREWRITEAOF nếu lượt trước đã xong và còn thời gian chạy. Khi hết thời gian, đo từ lúc yêu cầu dừng đến khi tiến trình thoát, sao chép nhật ký đã đóng, khởi động tiến trình mới từ bản sao, kiểm tra lại các điều kiện và kích thước tệp. Thời gian khởi động kết thúc khi nhận READY. Thử nghiệm này có dừng ghi trước khi sao lưu và không mô phỏng mất điện.

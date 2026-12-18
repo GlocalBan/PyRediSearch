@@ -128,6 +128,7 @@ class Database:
             "documents": len(s.index.docs),
             "terms": len(s.index.postings),
             "aof_enabled": int(self.journal is not None),
+            "aof_queued_frames": self.journal.queue.qsize() if self.journal else 0,
             "aof_pending_bytes": self.journal.pending if self.journal else 0,
             "aof_rewrite_status": self.journal.rewrite_status if self.journal else "off",
             "aof_fsync": self.journal.policy if self.journal else "off",

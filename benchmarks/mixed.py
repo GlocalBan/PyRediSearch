@@ -118,7 +118,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory() as root:
         for run in range(1, args.runs + 1):
             with (
-                server(Path(root) / f"log-{run}", "everysec") as (port, _),
+                server(Path(root) / f"log-{run}", "everysec") as (port, _, _),
                 Redis(host="127.0.0.1", port=port, protocol=2, socket_timeout=10) as client,
             ):
                 populate(client, size)
