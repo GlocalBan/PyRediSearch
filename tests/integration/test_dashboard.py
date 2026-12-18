@@ -118,3 +118,44 @@ async def test_dashboard_distinguishes_over_budget_from_backend_failure(
             assert (await http.post("/search", json={"q": "other"})).status_code == 200
     finally:
         await server.close()
+
+
+async def test_dashboard_suggestions_follow_live_terms_and_distinguish_binary_ids(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    root = tmp_path / "private"
+    generate(root)
+    db = Database(access=Access.load(root / "users.acl"))
+    keys = [b"\\xff", b"\xff"]
+    db.store.put(keys[0], Value("điện đèn".encode(), True), replay=True)
+    db.store.put(keys[1], Value("điện diễn".encode(), True), replay=True)
+    server = Server(db)
+    port = await server.start()
+    monkeypatch.setenv("PYREDIS_HOST", "127.0.0.1")
+    monkeypatch.setenv("PYREDIS_PORT", str(port))
+    monkeypatch.setenv("PYREDIS_TOKEN_FILE", str(root / "default.token"))
+    monkeypatch.delenv("PYREDIS_TLS_CA", raising=False)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+            assert (await http.get("/suggest", params={"q": "di"})).status_code == 405
+            assert (await http.post("/suggest", json={"q": "di"})).json() == {"words": ["diễn"]}
+            query = {"q": "di", "noaccents": True}
+            response = await http.post("/suggest", json=query)
+            assert response.json() == {"words": ["diễn", "điện"]}
+            assert response.headers["cache-control"] == "no-store"
+            assert (await http.post("/suggest", json={"q": "a b"})).status_code == 400
+            assert (await http.post("/suggest", json={"q": ""})).status_code == 422
+            hits = (await http.post("/search", json={"q": "điện"})).json()["hits"]
+            assert [hit["id"] for hit in hits] == ["\\xff", "\\xff"]
+            assert [bytes.fromhex(hit["id_hex"]) for hit in hits] == keys
+            db.store.delete(keys[1])
+            assert (await http.post("/suggest", json=query)).json() == {"words": ["điện"]}
+            db.store.put(b"many", Value(b"di1 di2 di3 di4 di5 di6 di7 di8", True), replay=True)
+            assert (await http.post("/suggest", json=query)).json() == {
+                "words": ["di1", "di2", "di3", "di4", "di5"]
+            }
+            monkeypatch.setenv("PYREDIS_TOKEN_FILE", str(root / "writer.token"))
+            response = await http.post("/suggest", json=query)
+            assert response.status_code == 503 and str(root) not in response.text
+    finally:
+        await server.close()

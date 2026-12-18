@@ -80,7 +80,11 @@ uv run --group dashboard uvicorn dashboard.app:app --host 127.0.0.1 --port 8000
 
 Ứng dụng Python đọc tệp và xác thực với cơ sở dữ liệu. Trình duyệt không nhận mã hoặc đường dẫn tệp. Không gửi mã ra ngoài loopback nếu thiếu CA. TLS ở đây bảo vệ kết nối tới cơ sở dữ liệu. Bản thân trang HTTP không có đăng nhập. Chỉ cho người được đọc dữ liệu truy cập cổng 8000.
 
-Trang gửi truy vấn bằng POST tới `/search` với hai trường JSON `q` và `noaccents`. Các ứng dụng đang dùng GET vẫn hoạt động, nhưng nội dung có thể đi vào nhật ký URL. Kết quả trả tối đa 10 ID và điểm. Khi mở dashboard, luồng `/events` đọc INFO mỗi giây. Nếu mất kết nối, máy chủ web gửi trạng thái ngoại tuyến và nạp lại thông tin kết nối khi thử lại. Cổng giám sát hiển thị vị trí đồng bộ, số bản ghi chờ ghi AOF và số lệnh dở quá hạn.
+Trang gửi truy vấn bằng POST tới `/search` với hai trường JSON `q` và `noaccents`. Các ứng dụng đang dùng GET vẫn hoạt động, nhưng nội dung có thể đi vào nhật ký URL. Kết quả trả tối đa 10 ID và điểm. Mỗi phần tử trong `hits` có `id`, `id_hex` và `score`. Dùng `bytes.fromhex(hit["id_hex"])` để khôi phục ID gốc, kể cả khi ID không phải UTF-8. Nếu nhiều ID hiển thị giống nhau, giao diện tự bật **Hiện ID dạng hex**.
+
+Khi dừng gõ khoảng 220 ms ở cuối ô tìm kiếm, trang chỉ gửi từ cuối cùng đến `POST /suggest` với `q` và `noaccents`. API gọi `FT.SUGGEST` bằng cùng tài khoản chỉ đọc và trả trường `words` chứa tối đa 5 từ. Gợi ý giữ nguyên dấu của từ trong chỉ mục. Chọn một từ để thay phần đang gõ. Bấm Esc để ẩn gợi ý hoặc Enter để tìm kiếm. Khi đổi nội dung hay tùy chọn, trình duyệt bỏ các phản hồi cũ.
+
+Khi mở dashboard, luồng `/events` đọc INFO mỗi giây. Nếu mất kết nối, máy chủ web gửi trạng thái ngoại tuyến và nạp lại thông tin kết nối khi thử lại. Cổng giám sát hiển thị vị trí đồng bộ, số bản ghi chờ ghi AOF và số lệnh dở quá hạn. Bảng còn cho biết dung lượng AOF, số lần thu gọn thành công và thất bại, giới hạn công việc tìm kiếm và số truy vấn bị từ chối do vượt ngưỡng.
 
 ## Kiểm tra với redis-cli
 

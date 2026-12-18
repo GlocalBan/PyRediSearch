@@ -19,8 +19,14 @@ LEGACY_TIP = "7157ae3625b744f1b8aab979434fe10cab4cdd4f"
 LEGACY_IDENT = "PyRediSearch <project" + "@pyredisearch.invalid>"
 LOCAL_ONLY = re.compile(r"(?i)(^|/)(?:AGENTS\.md|\.agents|\.codex)(?:/|$)")
 APPROVED = {
-    "docs/dashboard.png": "f60ce4c9a80bd1fd442bc3f26ca895863099626c848178096d45ca7f8d49838e",
-    "docs/dashboard-mobile.png": "d14d9e98097d7fd08ff299c5af813ad438505e8239b47ef938eaff53b96517a3",
+    "docs/dashboard.png": {
+        "f60ce4c9a80bd1fd442bc3f26ca895863099626c848178096d45ca7f8d49838e",
+        "850b8b91b6159e659a71a1e9aa72bf0efe62b4dc17970c76cb17262b02036377",
+    },
+    "docs/dashboard-mobile.png": {
+        "d14d9e98097d7fd08ff299c5af813ad438505e8239b47ef938eaff53b96517a3",
+        "2c250331804e2b0a59e7521bac02cf1dbfebab67f15ede2965151679cfa5a209",
+    },
 }
 DENIED = re.compile(
     r"(?i)(^|/)(?:\.env(?:\..*)?|\.ssh|\.aws|\.gnupg|\.netrc|\.git-credentials|private|"
@@ -88,7 +94,7 @@ def scan_tree(tree: str, seen: set[tuple[str, str]], *, legacy: bool = False) ->
             if int(git("cat-file", "-s", oid)) > 2 << 20:
                 raise Rejected("large file")
             data = git("cat-file", "blob", oid)
-            if path in APPROVED and hashlib.sha256(data).hexdigest() == APPROVED[path]:
+            if path in APPROVED and hashlib.sha256(data).hexdigest() in APPROVED[path]:
                 pass
             elif b"\0" in data or PurePosixPath(path).suffix.lower() in {".png", ".pdf", ".jpg"}:
                 raise Rejected("unreviewed binary")

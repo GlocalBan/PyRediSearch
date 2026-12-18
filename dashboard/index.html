@@ -11,12 +11,20 @@ header>div{height:72px}header b{font-size:19px;letter-spacing:-.5px}.brand{displ
 #state{font-size:13px;color:#ffcc99}#state.on{color:#bcf69f}#state:before{content:"";display:inline-block;width:8px;height:8px;border-radius:100%;background:currentColor;margin-right:8px}
 main{padding:32px 0}h1,h2,p{margin:0}h1{font-size:clamp(24px,4vw,34px);letter-spacing:-1px}h2{font-size:18px;letter-spacing:-.3px}small,label,.note,#updated{font-size:13px;color:#59706a}
 .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:22px 0 14px}.grid section{padding:20px}section{background:white;border:1px solid #dce4db;border-radius:14px;padding:24px;min-width:0}strong{display:block;font-size:clamp(23px,3.4vw,34px);letter-spacing:-1px;margin:6px 0;font-variant-numeric:tabular-nums}
-section em{font:13px system-ui;color:#5f746e;letter-spacing:0}.body{display:grid;grid-template-columns:1.3fr 1fr;gap:14px}.stats{display:grid;gap:14px}
+section em{font:13px system-ui;color:#5f746e;letter-spacing:0}.body{display:grid;grid-template-columns:1.3fr 1fr;gap:14px}.storage{grid-column:1/-1}
+#details{display:grid;grid-template-columns:1fr 1fr;column-gap:36px}
+.trend{display:flex;flex-direction:column}.trend canvas{flex:1 0 145px;min-height:145px}
 canvas{width:100%;height:145px;margin-top:12px;display:block}dl{margin:12px 0 0}dl div{display:flex;justify-content:space-between;border-top:1px solid #ecf0eb;padding:7px 0}dd{font-family:monospace;margin:0;text-align:right;overflow-wrap:anywhere}dt{margin-right:12px}
 form{gap:8px;margin:18px 0 8px}.option{display:flex;align-items:center;gap:8px;min-height:36px;color:#214740;font-size:14px;cursor:pointer}
 .option input{width:18px;height:18px;margin:0;accent-color:#10664f}
 input,button{font:inherit;border-radius:8px;padding:10px 14px}input{border:1px solid #adbfba;width:100%;min-width:0}button{background:#10664f;color:#fff;cursor:pointer;font-weight:600;border:none;white-space:nowrap}button:hover{background:#134d3d}#result{margin:20px 0 10px;font-size:14px}#hits{list-style:none;padding:0;margin:0}#hits li{display:flex;gap:10px;align-items:center;padding:10px 0;border-top:1px solid #e6eae4}#hits code{flex:1;overflow-wrap:anywhere;color:#164438}#hits span{font-variant-numeric:tabular-nums;color:#167755;font-size:13px}.caption{padding:14px 0}
-@media(max-width:800px){.grid{grid-template-columns:1fr 1fr}.body{grid-template-columns:1fr}.grid section,section{padding:16px}.grid,.stats,.body{gap:10px}main{padding:20px 0}header>div{height:60px}#updated{display:none}}
+#words{display:flex;flex-wrap:wrap;gap:6px}
+#words:not(:empty){margin:10px 0}
+#words button{font-size:14px;background:#e8f4eb;color:#13553d;border:1px solid #bcddcd;border-radius:18px;padding:6px 13px;max-width:100%;overflow-wrap:anywhere;white-space:normal}
+#words button:hover{background:#d6eddd}
+#display[hidden]{display:none}#hits code{white-space:pre-wrap;unicode-bidi:isolate}
+button:focus-visible,input:focus-visible{outline:3px solid #358462;outline-offset:2px}
+@media(max-width:800px){.grid{grid-template-columns:1fr 1fr}.body{grid-template-columns:1fr}.grid section,section{padding:16px}.grid,.body{gap:10px}.search-panel{order:-1}#details{grid-template-columns:1fr}main{padding:20px 0}header>div{height:60px}#updated{display:none}}
 </style>
 </head>
 <body>
@@ -30,18 +38,18 @@ input,button{font:inherit;border-radius:8px;padding:10px 14px}input{border:1px s
 <section><label>Tài liệu đã lập chỉ mục</label><strong id="docs">—</strong><small id="terms">Từ trong chỉ mục</small></section>
 </div>
 <div class="body">
-<div class="stats">
-<section><div class="row"><h2>Thông lượng</h2><small>60 giây gần nhất</small></div><canvas aria-label="Lệnh mỗi giây" id="chart"></canvas><div class="row note"><span>−60 s</span><span id="peak">Chờ dữ liệu</span><span>Hiện tại</span></div></section>
-<section><h2>Trạng thái lưu trữ</h2><dl id="details"></dl></section>
-</div>
-<section>
+<section class="trend"><div class="row"><h2>Thông lượng</h2><small>60 giây gần nhất</small></div><canvas aria-label="Lệnh mỗi giây" id="chart"></canvas><div class="row note"><span>−60 s</span><span id="peak">Chờ dữ liệu</span><span>Hiện tại</span></div></section>
+<section class="search-panel">
 <div class="row"><h2>Tìm kiếm tài liệu</h2><small>BM25</small></div>
-<form id="form"><input id="q" type="search" placeholder="Ví dụ: dữ liệu AND python" maxlength="512" aria-label="Nội dung truy vấn" required><button>Tìm kiếm</button></form>
+<form id="form"><input id="q" type="search" autocomplete="off" aria-controls="words" placeholder="Ví dụ: dữ liệu AND python" maxlength="512" aria-label="Nội dung truy vấn" required><button>Tìm kiếm</button></form>
+<div id="words" role="group" aria-label="Gợi ý từ cuối" aria-live="polite"></div>
 <label class="option"><input id="noaccents" type="checkbox" form="form">Không phân biệt dấu</label>
 <p class="note">Dùng AND, OR, NOT và ngoặc để kết hợp các từ. Kết quả hiển thị tối đa 10 ID theo điểm giảm dần.</p>
 <p id="result" role="status">Nhập truy vấn để xem ID và điểm BM25.</p>
+<label id="display" class="option" hidden><input id="hex" type="checkbox">Hiện ID dạng hex</label>
 <ol id="hits"></ol>
 </section>
+<section class="storage"><h2>Trạng thái lưu trữ và truy vấn</h2><dl id="details"></dl></section>
 </div>
 <p class="note caption">Bảng theo dõi chỉ đọc · Tự cập nhật mỗi giây · Số liệu cuối cùng được giữ lại khi mất kết nối.</p>
 </main>
@@ -54,11 +62,17 @@ function chart(){
  canvas.width=w*d;canvas.height=h*d;ctx.scale(d,d);ctx.strokeStyle="#e2e8e2";
  for (let i=0;i<=4;i++){ctx.beginPath();ctx.moveTo(0,i*(h-2)/4+1);ctx.lineTo(w,i*(h-2)/4+1);ctx.stroke()}
  if(!values.length)return;
- const peak=Math.max(...values); set("peak","Đỉnh "+fmt(peak)+" lệnh/s");
- ctx.beginPath();values.forEach((v,i)=>{const x=(60-values.length+i)*w/59,y=h-3-v*(h-8)/Math.max(peak,1);if(i)ctx.lineTo(x,y);else ctx.moveTo(x,y)});
- ctx.strokeStyle="#158065";ctx.lineWidth=2.4;ctx.stroke();ctx.lineTo(w,h);ctx.lineTo((60-values.length)*w/59,h);ctx.closePath();ctx.fillStyle="#21886318";ctx.fill();
+ const peak=Math.max(...values);
+ set("peak","Đỉnh "+fmt(peak)+" lệnh/s");
+ const x=i=>4+(60-values.length+i)*(w-8)/59;
+ const y=v=>h-5-v*(h-10)/Math.max(peak,1);
+ ctx.beginPath();
+ values.forEach((v,i)=>ctx.lineTo(x(i),y(v)));
+ ctx.strokeStyle="#158065";ctx.lineWidth=2.4;ctx.stroke();
+ ctx.lineTo(w-4,h);ctx.lineTo(x(0),h);ctx.closePath();ctx.fillStyle="#21886318";ctx.fill();
+ ctx.beginPath();ctx.arc(w-4,y(values.at(-1)),3.5,0,2*Math.PI);ctx.fillStyle="#10664f";ctx.fill();
 }
-window.addEventListener("resize",chart);
+new ResizeObserver(chart).observe(canvas);
 const source = new EventSource("/events");
 function mark(on){byId("state").classList.toggle("on",on);set("state",on?"Đang hoạt động":"Mất kết nối")}
 source.onerror=()=>mark(false);
@@ -66,30 +80,128 @@ source.onmessage=event=>{
  const v=JSON.parse(event.data);if(v.offline){mark(false);return}mark(true);
  set("updated","Cập nhật lúc "+new Date().toLocaleTimeString("vi-VN"));set("rate",fmt(v.instantaneous_ops_per_sec));set("p95",fmt(v.command_p95_us));set("ram",v.used_memory<1048576?fmt(Math.ceil(v.used_memory/1024)):mib(v.used_memory));set("ram-unit",v.used_memory<1048576?"KiB":"MiB");set("budget","Giới hạn "+mib(v.maxmemory)+" MiB");set("docs",fmt(v.documents));set("terms",fmt(v.terms)+" từ khác nhau");
  values.push(v.instantaneous_ops_per_sec);if(values.length>60)values.shift();chart();
- const dl=byId("details");dl.replaceChildren();
+ const dl=byId("details");
  const secondary=v.role==="replica";
  const rows=[
   ["Vai trò",secondary?(v.replica_link_up?"Bản sao đã kết nối":"Bản sao mất liên kết"):"Node chính"],
   ["Số khóa",fmt(v.keys)],["Khóa hết hạn / bị loại",fmt(v.expired_keys)+" / "+fmt(v.evicted_keys)],
   ["RSS đỉnh",mib(v.peak_rss_bytes)+" MiB"],["Đồng bộ AOF",v.aof_failed?"Lỗi ghi":v.aof_fsync],
   ["Chờ ghi",fmt(v.aof_queued_frames)+" bản ghi · "+fmt(v.aof_pending_bytes)+" byte"],
-  ["Thu gọn AOF",v.aof_rewrite_status],["Vị trí đồng bộ",fmt(v.replication_offset)],
+  ["Thu gọn AOF",({idle:"Chưa chạy",running:"Đang chạy",ok:"Thành công",failed:"Thất bại",off:"Tắt"})[v.aof_rewrite_status]],
+  ...(v.aof_enabled && v.aof_current_size!=null?[
+   ["Dung lượng AOF",fmt(v.aof_current_size)+" byte"],
+   ["Thu gọn thành công / lỗi",fmt(v.aof_rewrites)+" / "+fmt(v.aof_rewrite_failures)]
+  ]:[]),
+  ["Vị trí đồng bộ",fmt(v.replication_offset)],
   secondary?["Đồng bộ toàn bộ / nối tiếp",fmt(v.replica_full_syncs)+" / "+fmt(v.replica_partial_syncs)]:
     ["Luồng đồng bộ",fmt(v.connected_replicas)],
-  ["Lệnh gửi dở quá hạn",fmt(v.request_timeouts)]];
- for(const [k,t] of rows){
- const pair=document.createElement("div"),dt=document.createElement("dt"),dd=document.createElement("dd");dt.textContent=k;dd.textContent=t;pair.append(dt,dd);dl.append(pair)}
+  ["Lệnh gửi dở quá hạn",fmt(v.request_timeouts)],
+  ...(v.max_search_work!=null?[
+   ["Giới hạn tìm kiếm",v.max_search_work?fmt(v.max_search_work)+" đơn vị":"Tắt"],
+   ["Truy vấn vượt giới hạn",fmt(v.search_limit_rejections)]
+  ]:[])];
+ if(dl.childElementCount!==rows.length){
+  dl.replaceChildren(...rows.map(()=>{
+   const row=document.createElement("div");
+   row.append(document.createElement("dt"),document.createElement("dd"));
+   return row;
+  }));
+ }
+ rows.forEach(([label,value],i)=>{
+  const [name,number]=dl.children[i].children;
+  name.textContent=label;
+  number.textContent=value;
+ });
 };
-let ticket=0;
+const query=byId("q"), fold=byId("noaccents"), words=byId("words");
+const hits=byId("hits"), hex=byId("hex"), output=byId("result");
+let timer, suggestion, search, matches=[];
+function hideWords(){
+ clearTimeout(timer);
+ suggestion?.abort();
+ words.replaceChildren();
+}
+async function request(path,q,signal){
+ const res=await fetch(path,{
+  method:"POST", headers:{"Content-Type":"application/json"}, signal,
+  body:JSON.stringify({q,noaccents:fold.checked})
+ });
+ const data=await res.json();
+ if(!res.ok)throw new Error(typeof data.detail==="string"?data.detail:"Kiểm tra lại truy vấn.");
+ return data;
+}
+function edit(event){
+ hideWords();
+ search?.abort();
+ matches=[];
+ showMatches();
+ output.textContent="Nhập truy vấn để xem ID và điểm BM25.";
+ if(event.isComposing)return;
+ const raw=query.value, prefix=raw.match(/[\p{L}\p{N}\p{M}]+$/u)?.[0];
+ if(!prefix||["AND","OR","NOT"].includes(prefix))return;
+ const start=raw.length-prefix.length;
+ if(query.selectionStart!==raw.length||query.selectionEnd!==raw.length)return;
+ timer=setTimeout(async()=>{
+  suggestion=new AbortController();
+  const {signal}=suggestion;
+  try{
+   const data=await request("/suggest",prefix,signal);
+   if(signal.aborted||raw!==query.value)return;
+   for(const word of data.words){
+    if(start+word.length>query.maxLength||word===prefix)continue;
+    const option=document.createElement("button");
+    option.type="button";option.textContent=word;
+    option.onclick=()=>{
+     query.setRangeText(word,start,raw.length,"end");
+     hideWords();
+     query.focus();
+    };
+    words.append(option);
+   }
+  }catch{
+   // A suggestion is optional. The user can still submit the full query.
+   if(!signal.aborted)words.replaceChildren();
+  }
+ },220);
+}
+query.addEventListener("input",edit);
+query.addEventListener("compositionend",edit);
+fold.addEventListener("change",edit);
+query.addEventListener("keydown",event=>{
+ if(event.key==="Escape"&&words.childElementCount){
+  event.preventDefault();
+  hideWords();
+ }
+});
+function showMatches(){
+ hits.replaceChildren();
+ byId("display").hidden=matches.length===0;
+ matches.forEach((item,i)=>{
+  const li=document.createElement("li"),code=document.createElement("code"),span=document.createElement("span");
+  code.textContent=hex.checked?"0x"+item.id_hex:(item.id||'""');
+  span.textContent=item.score.toFixed(5);
+  li.append((i+1)+".",code,span);hits.append(li);
+ });
+}
+hex.addEventListener("change",showMatches);
 byId("form").onsubmit=async event=>{
- event.preventDefault();const id=++ticket;const list=byId("hits");list.replaceChildren();set("result","Đang tìm…");
+ event.preventDefault();
+ hideWords();
+ search?.abort();
+ search=new AbortController();
+ const {signal}=search;
+ matches=[];
+ showMatches();
+ output.textContent="Đang tìm…";
  try{
- const res=await fetch("/search",{method:"POST",headers:{"Content-Type":"application/json"},
-  body:JSON.stringify({q:byId("q").value,noaccents:byId("noaccents").checked})});
- const data=await res.json();if(id!==ticket)return;
- if(!res.ok){set("result",typeof data.detail==="string"?data.detail:"Kiểm tra lại truy vấn.");return}
- set("result",fmt(data.total)+" tài liệu phù hợp");
- data.hits.forEach((item,i)=>{const li=document.createElement("li"),code=document.createElement("code"),span=document.createElement("span");code.textContent=item.id;span.textContent=item.score.toFixed(5);li.append((i+1)+".",code,span);list.append(li)})}
- catch{if(id===ticket)set("result","Không thể kết nối máy chủ.")}
+  const data=await request("/search",query.value,signal);
+  if(signal.aborted)return;
+  output.textContent=fmt(data.total)+" tài liệu phù hợp";
+  matches=data.hits;
+  if(new Set(matches.map(item=>item.id)).size<matches.length)hex.checked=true;
+  showMatches();
+ }catch(error){
+  if(!signal.aborted)output.textContent=error.name==="Error"?error.message:"Không thể kết nối máy chủ.";
+ }
 };
 </script></body></html>

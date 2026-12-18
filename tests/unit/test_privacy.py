@@ -76,3 +76,22 @@ def test_local_files_stay_private(
     with pytest.raises(Rejected, match="restricted path"):
         scan_tree(tree, set())
     assert git("check-ignore", "--no-index", "--", path).decode().strip() == path
+
+
+def test_dashboard_review_is_bound_to_both_path_and_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = Path(__file__).resolve().parents[2]
+    image = (root / "docs/dashboard.png").read_bytes()
+    monkeypatch.chdir(tmp_path)
+    git("init", "-q")
+    Path("docs").mkdir()
+    target = Path("docs/dashboard.png")
+    target.write_bytes(image)
+    git("add", "--", str(target))
+    scan_tree(git("write-tree").decode().strip(), set())
+    for changed in (image + b"\x00", (root / "docs/dashboard-mobile.png").read_bytes()):
+        target.write_bytes(changed)
+        git("add", "--", str(target))
+        with pytest.raises(Rejected, match="unreviewed binary"):
+            scan_tree(git("write-tree").decode().strip(), set())

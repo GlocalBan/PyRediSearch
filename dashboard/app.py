@@ -66,16 +66,16 @@ async def status() -> StreamingResponse:
     return StreamingResponse(events(), media_type="text/event-stream", headers=NO_STORE)
 
 
-def _query(q: str, noaccents: bool) -> list[bytes]:
+def _query(*args: str | int) -> list[bytes]:
     with connect() as client:
         call: Callable[..., list[bytes]] = client.execute_command
-        options = ("NOACCENTS",) if noaccents else ()
-        return call("FT.SEARCH", q, *options, "WITHSCORES", "LIMIT", 0, 10)
+        return call(*args)
 
 
-async def search(q: str, noaccents: bool = False) -> dict[str, object]:
+async def _request(command: str, q: str, noaccents: bool, *args: str | int) -> list[bytes]:
+    options = ("NOACCENTS",) if noaccents else ()
     try:
-        data = await asyncio.to_thread(_query, q, noaccents)
+        return await asyncio.to_thread(_query, command, q, *options, *args)
     except (OSError, ValueError, RedisError) as exc:
         if isinstance(exc, ResponseError) and str(exc) == "search work limit exceeded":
             raise HTTPException(422, "Truy vấn quá rộng. Hãy thu hẹp điều kiện tìm kiếm.") from None
@@ -84,10 +84,26 @@ async def search(q: str, noaccents: bool = False) -> dict[str, object]:
         ):
             raise HTTPException(400, "Truy vấn không hợp lệ.") from None
         raise HTTPException(503, "Máy chủ chưa sẵn sàng.") from None
+
+
+@app.post("/suggest")
+async def suggest(
+    q: str = Body(min_length=1, max_length=512), noaccents: bool = Body(False)
+) -> JSONResponse:
+    words = await _request("FT.SUGGEST", q, noaccents, 5)
+    return JSONResponse({"words": [word.decode() for word in words]}, headers=NO_STORE)
+
+
+async def search(q: str, noaccents: bool = False) -> dict[str, object]:
+    data = await _request("FT.SEARCH", q, noaccents, "WITHSCORES", "LIMIT", 0, 10)
     return {
         "total": int(data[0]),
         "hits": [
-            {"id": data[i].decode("utf8", "backslashreplace"), "score": float(data[i + 1])}
+            {
+                "id": data[i].decode("utf8", "backslashreplace"),
+                "id_hex": data[i].hex(),
+                "score": float(data[i + 1]),
+            }
             for i in range(1, len(data), 2)
         ],
     }
