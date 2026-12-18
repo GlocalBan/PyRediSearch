@@ -51,3 +51,40 @@ def test_timers_and_replace() -> None:
     s.expire_due(128)
     assert not s.nodes
     assert s.expired == 2
+
+
+@pytest.mark.parametrize("permanent", [0, 2000])
+def test_timer_rebuild_keeps_one_current_deadline_per_live_key(permanent: int) -> None:
+    now = 1
+    s = Store(clock=lambda: now)
+    for i in range(permanent):
+        s.put(str(i).encode(), Value(b"v"), replay=True)
+    s.apply(
+        (
+            (b"doc", Value(b"cloud", True, 20)),
+            (b"gone", Value(b"x", until=30)),
+            (b"keep", Value(b"x", until=40)),
+            (b"last", Value(b"x", until=200)),
+        )
+    )
+    s.apply(((b"gone", None), (b"keep", Value(b"permanent"))))
+    # Cross the compaction threshold with duplicate entries and stale deadlines.
+    for _ in range(65):
+        assert s.expire(b"doc", 100)
+    assert s.timers == [(100, b"doc"), (200, b"last")]
+    now = 100
+    s.expire_due()
+    assert not s.index.docs and not s.index.postings
+    assert s.expired == 1 and s.get(b"keep") == Value(b"permanent")
+    s.apply(((b"last", None),))
+    assert not s.timers and s.timed == 0
+    assert len(s.nodes) == permanent + 1
+
+
+def test_replayed_deletions_bound_stale_timers_without_a_timer_tick() -> None:
+    store = Store(clock=lambda: 0)
+    keys = [str(i).encode() for i in range(512)]
+    store.apply(tuple((key, Value(b"v", until=500)) for key in keys))
+    store.apply(tuple((key, None) for key in keys[1:]))
+    assert store.timed == 1 and len(store.timers) <= 66
+    assert store.get(keys[0]) == Value(b"v", until=500)

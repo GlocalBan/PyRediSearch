@@ -2,7 +2,7 @@
 
 import heapq
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
 
 from pyredisearch.search.index import Index
@@ -67,6 +67,7 @@ class Store:
         self.used -= node.cost
         if node.value.until:
             self.timed -= 1
+            self._trim()
         self.invalidate(key)
         if track:
             self.changes[key] = None
@@ -75,12 +76,21 @@ class Store:
         if node.value.until:
             self.timed += 1
             heapq.heappush(self.timers, (node.value.until, node.key))
-        self._trim()
+            self._trim()
 
     def _trim(self) -> None:
-        if len(self.timers) > 2 * self.timed + 64:
-            self.timers = [(n.value.until, n.key) for n in self.nodes.values() if n.value.until]
-            heapq.heapify(self.timers)
+        if not self.timed:
+            self.timers.clear()
+            return
+        if len(self.timers) <= 2 * self.timed + 64:
+            return
+        # Avoid scanning permanent keys when only a few deadlines change.
+        candidates: Iterable[Node] = self.nodes.values()
+        if len(self.timers) * 16 <= len(self.nodes):
+            keys = {key for _, key in self.timers}
+            candidates = (self.nodes[key] for key in keys if key in self.nodes)
+        self.timers = [(n.value.until, n.key) for n in candidates if n.value.until]
+        heapq.heapify(self.timers)
 
     def expire_due(self, limit: int | None = None) -> None:
         now = self.clock()
@@ -92,7 +102,6 @@ class Store:
             if node is not None and node.value.until == deadline:
                 self._remove(node, track=False)
                 self.expired += 1
-        self._trim()
 
     def get(self, key: bytes, *, touch: bool = False) -> Value | None:
         node = self.nodes.get(key)
@@ -102,7 +111,6 @@ class Store:
         if value.until and value.until <= self.clock():
             self._remove(node, track=False)
             self.expired += 1
-            self._trim()
             return None
         if touch and node.next is not self.root:
             node.unlink()
@@ -113,7 +121,6 @@ class Store:
         if self.get(key) is None:
             return False
         self._remove(self.nodes[key], track=True)
-        self._trim()
         return True
 
     def expire(self, key: bytes, until: int) -> bool:
@@ -122,7 +129,6 @@ class Store:
             return False
         if until <= self.clock():
             self._remove(self.nodes[key], track=True)
-            self._trim()
             return True
         node = self.nodes[key]
         if value.until:
