@@ -3,7 +3,12 @@ import math
 from collections import Counter
 from collections.abc import Iterator, KeysView
 
-from pyredisearch.search.query import Expr, Not, Query, SearchError, positive, term, text
+from pyredisearch.search.query import VARIANTS, Expr, Not, Query, SearchError, positive, term, text
+
+type Postings = dict[str, dict[bytes, int]]
+MAX_VISITS = 4096
+MAX_MERGE = 262_144
+TOO_BROAD = "ERR accent expansion too broad"
 
 
 class Trie:
@@ -60,7 +65,7 @@ class Trie:
 class Index:
     def __init__(self) -> None:
         self.trie = Trie()
-        self.postings: dict[str, dict[bytes, int]] = {}
+        self.postings: Postings = {}
         self.docs: dict[bytes, Counter[str]] = {}
         self.lengths: dict[bytes, int] = {}
         self.total = 0
@@ -84,45 +89,87 @@ class Index:
                 del self.postings[word]
                 self.trie.remove(word)
 
-    def _ids(self, node: Expr) -> KeysView[bytes] | set[bytes]:
+    def _folded(self, words: set[str]) -> Postings:
+        # Only traverse existing spellings. No extra index to maintain on expiry or replay.
+        result: Postings = {}
+        visits, remaining = MAX_VISITS, MAX_MERGE
+        for word in words:
+            level = [(self.trie, "")]
+            for char in word:
+                children = []
+                for node, prefix in level:
+                    for candidate in VARIANTS.get(char, char):
+                        child = node.children.get(candidate)
+                        if child is not None:
+                            visits -= 1
+                            if visits < 0:
+                                raise SearchError(TOO_BROAD)
+                            children.append((child, prefix + candidate))
+                level = children
+                if not level:
+                    break
+            variants = [self.postings[key] for node, key in level if node.terminal]
+            if len(variants) == 1:
+                result[word] = variants[0]
+            elif variants:
+                remaining -= sum(map(len, variants))
+                if remaining < 0:
+                    raise SearchError(TOO_BROAD)
+                # Bulk-copy disjoint spellings. Only shared IDs require summing tf.
+                variants.sort(key=len)
+                merged = variants.pop().copy()
+                for posting in variants:
+                    if merged.keys().isdisjoint(posting):
+                        merged.update(posting)
+                    else:
+                        for key, tf in posting.items():
+                            merged[key] = merged.get(key, 0) + tf
+                result[word] = merged
+        return result
+
+    def _ids(self, node: Expr, postings: Postings) -> KeysView[bytes] | set[bytes]:
         # A read-only view avoids copying a common term before intersecting it.
         if isinstance(node, str):
-            return self.postings.get(node, {}).keys()
-        return self.matches(node)
+            return postings.get(node, {}).keys()
+        return self.matches(node, postings)
 
-    def matches(self, node: Expr) -> set[bytes]:
+    def matches(self, node: Expr, postings: Postings | None = None) -> set[bytes]:
+        if postings is None:
+            postings = self.postings
         if isinstance(node, str):
-            return set(self.postings.get(node, {}))
+            return set(postings.get(node, {}))
         if isinstance(node, Not):
-            return self.docs.keys() - self._ids(node.child)
+            return self.docs.keys() - self._ids(node.child, postings)
         if node.op == "OR":
-            result = self.matches(node.left)
-            result.update(self._ids(node.right))
+            result = self.matches(node.left, postings)
+            result.update(self._ids(node.right, postings))
             return result
         left, right = node.left, node.right
         if isinstance(left, Not):
             left, right = right, left
-        candidates = self._ids(left)
+        candidates = self._ids(left, postings)
         if not candidates:
             return set()
         if isinstance(right, Not):
-            excluded = self._ids(right.child)
+            excluded = self._ids(right.child, postings)
             if len(candidates) < len(excluded):
                 return {key for key in candidates if key not in excluded}
             return candidates - excluded
-        return candidates & self._ids(right)
+        return candidates & self._ids(right, postings)
 
     def search(
-        self, raw: bytes, offset: int = 0, count: int = 10
+        self, raw: bytes, offset: int = 0, count: int = 10, *, noaccents: bool = False
     ) -> tuple[int, list[tuple[bytes, float]]]:
         if not (offset >= 0 and 1 <= count <= 100 and offset + count <= 1000):
             raise SearchError("ERR invalid LIMIT")
-        tree = Query(raw).root
+        query = Query(raw, noaccents=noaccents)
+        tree = query.root
+        postings = self.postings if query.folded is None else self._folded(query.folded)
         n = len(self.docs)
         if isinstance(tree, str):
             # A single posting list is already the exact result set. Walk it in
             # insertion order and avoid a second, randomly ordered hash table.
-            matches = self.postings.get(tree)
+            matches = postings.get(tree)
             if not matches:
                 return 0, []
             df = len(matches)
@@ -137,12 +184,12 @@ class Index:
                 ),
             )
             return df, [(key, -score) for score, key in ranked[offset:]]
-        candidates = self.matches(tree)
+        candidates = self.matches(tree, postings)
         if not candidates:
             return 0, []
         weights: list[tuple[dict[bytes, int], float]] = []
         for word in sorted(positive(tree)):
-            posting = self.postings.get(word)
+            posting = postings.get(word)
             if posting:
                 df = len(posting)
                 weights.append((posting, math.log1p((n - df + 0.5) / (df + 0.5)) * 2.2))

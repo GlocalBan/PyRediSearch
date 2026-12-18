@@ -35,9 +35,40 @@ async def test_index_after_restart(tmp_path: Path) -> None:
                     now += 1001
                 assert await call("FT.SEARCH", "hà") == [1, b"y"]
                 assert await call("FT.SEARCH", "nội") == [0]
+                assert await call("FT.SEARCH", "ha", "NOACCENTS") == [1, b"y"]
+                assert await call("FT.SEARCH", "noi", "NOACCENTS") == [0]
                 assert await call("FT.SUGGEST", "g") == [b"giang"]
                 if round_no:
                     assert await call("FT.DEL", "y") == 1
+                    assert await call("FT.SEARCH", "ha", "NOACCENTS") == [0]
                     assert await call("FT.SUGGEST", "g") == []
         finally:
             await server.close()
+
+
+async def test_noaccents_options_and_isolation() -> None:
+    server = Server(Database())
+    port = await server.start()
+    try:
+        async with Redis(host="127.0.0.1", port=port, protocol=2) as r:
+            call: Callable[..., Awaitable[object]] = r.execute_command
+            await call("FT.ADD", b"\xff", "ĐIỆN đám mây")
+            await call("FT.ADD", b"b", "máy điện")
+            assert await call("FT.SEARCH", "dien") == [0]
+            assert await call("FT.SEARCH", "dien NOT may", "noaccents") == [0]
+            assert await call("FT.SEARCH", "dien dam", "NOACCENTS") == [1, b"\xff"]
+            exact = await call("FT.SEARCH", "điện", "WITHSCORES", "LIMIT", 1, 1)
+            for flags in (("NOACCENTS", "WITHSCORES"), ("WITHSCORES", "NOACCENTS")):
+                assert await call("FT.SEARCH", "dien", *flags, "LIMIT", 1, 1) == exact
+            for invalid in (
+                ("NOACCENTS", "noaccents"),
+                ("WITHSCORES", "WITHSCORES"),
+                ("LIMIT", 0, 1, "NOACCENTS"),
+                ("NOACCENTS", "bogus"),
+            ):
+                with pytest.raises(ResponseError, match="syntax"):
+                    await call("FT.SEARCH", "dien", *invalid)
+            assert await call("FT.SEARCH", "dieN") == [0]
+            assert await call("FT.SUGGEST", "di") == []
+    finally:
+        await server.close()

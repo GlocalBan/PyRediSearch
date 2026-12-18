@@ -30,6 +30,7 @@ redis-cli -2 TTL lesson
 redis-cli -2 FT.ADD doc:1 "Python và cơ sở dữ liệu"
 redis-cli -2 FT.ADD doc:2 "Dữ liệu phân tán với Python"
 redis-cli -2 --raw FT.SEARCH "python AND dữ NOT phân" WITHSCORES
+redis-cli -2 --raw FT.SEARCH "du lieu" NOACCENTS WITHSCORES LIMIT 0 10
 redis-cli -2 --raw FT.SUGGEST "dữ"
 redis-cli -2 EXPIRE doc:1 0
 redis-cli -2 --raw FT.SEARCH "python"
@@ -37,7 +38,7 @@ redis-cli -2 BGREWRITEAOF
 redis-cli -2 INFO
 ```
 
-Trên cơ sở dữ liệu mới, lượt tìm đầu trả `doc:1`. Sau khi xóa bằng EXPIRE, lượt tìm cuối chỉ còn `doc:2`. Khởi động lại với cùng đường dẫn AOF để kiểm tra index được dựng lại. `FT.*` là DSL của dự án. Dùng `execute_command` của redis-py để gọi trực tiếp.
+Trên cơ sở dữ liệu mới, lượt tìm đầu trả `doc:1`. Câu `du lieu` với `NOACCENTS` tìm được cả hai tài liệu. Mặc định vẫn phân biệt dấu vì [bỏ dấu có thể thay đổi nghĩa](docs/relevance.md). Sau khi xóa bằng EXPIRE, lượt tìm cuối chỉ còn `doc:2`. Khởi động lại với cùng đường dẫn AOF để kiểm tra index được dựng lại. `FT.*` là DSL của dự án. Dùng `execute_command` của redis-py để gọi trực tiếp.
 
 ```python
 from redis import Redis
@@ -80,6 +81,7 @@ uv run python -m benchmarks.run --runs 3
 uv run python -m benchmarks.mixed --runs 3
 uv run python -m benchmarks.memory
 uv run python -m benchmarks.relevance
+uv run python -m benchmarks.accents --quick --runs 1
 uv run python -m benchmarks.soak --seconds 10 --interval 3
 ```
 

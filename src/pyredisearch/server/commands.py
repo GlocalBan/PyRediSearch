@@ -25,7 +25,7 @@ ARITIES = {
     b"CLIENT": (3, 3),
     b"FT.ADD": (2, 4),
     b"FT.DEL": (1, 1),
-    b"FT.SEARCH": (1, 5),
+    b"FT.SEARCH": (1, 6),
     b"FT.SUGGEST": (1, 2),
     b"SET": (2, 4),
     b"GET": (1, 1),
@@ -202,15 +202,22 @@ class Database:
     def search(self, args: Request) -> bytes:
         self.store.expire_due()
         options = args[1:]
-        scores = bool(options and options[0].upper() == b"WITHSCORES")
-        if scores:
+        scores = noaccents = False
+        while options:
+            option = options[0].upper()
+            if option == b"WITHSCORES" and not scores:
+                scores = True
+            elif option == b"NOACCENTS" and not noaccents:
+                noaccents = True
+            else:
+                break
             options = options[1:]
         offset, count = 0, 10
         if options:
             if len(options) != 3 or options[0].upper() != b"LIMIT":
                 raise CommandError(SYNTAX)
             offset, count = number(options[1]), number(options[2])
-        total, hits = self.store.index.search(args[0], offset, count)
+        total, hits = self.store.index.search(args[0], offset, count, noaccents=noaccents)
         result = [integer(total)]
         for key, score in hits:
             result.append(bulk(key))

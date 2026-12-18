@@ -16,6 +16,22 @@ INVALID = "ERR invalid search query"
 OPS = {"AND", "OR", "NOT", "(", ")"}
 
 
+# Apply only after parsing operators and normalizing the term, including Đ.
+VARIANTS = {
+    group[0]: group
+    for group in (
+        "aàáảãạăằắẳẵặâầấẩẫậ",
+        "dđ",
+        "eèéẻẽẹêềếểễệ",
+        "iìíỉĩị",
+        "oòóỏõọôồốổỗộơờớởỡợ",
+        "uùúủũụưừứửữự",
+        "yỳýỷỹỵ",
+    )
+}
+FOLD = str.maketrans({char: base for base, group in VARIANTS.items() for char in group})
+
+
 def text(data: bytes) -> str:
     try:
         return normalize("NFC", data.decode("utf-8"))
@@ -55,12 +71,13 @@ type Expr = str | Not | Binary
 
 
 class Query:
-    def __init__(self, data: bytes) -> None:
+    def __init__(self, data: bytes, *, noaccents: bool = False) -> None:
         if len(data) > 8192:
             raise SearchError(INVALID)
         self.tokens = LEX.findall(text(data))
         if not 1 <= len(self.tokens) <= 64:
             raise SearchError(INVALID)
+        self.folded: set[str] | None = set() if noaccents else None
         self.pos = 0
         self.root = self._or()
         if self.peek():
@@ -102,7 +119,11 @@ class Query:
             return tree
         if token in OPS:
             raise SearchError(INVALID)
-        return term(token)
+        word = term(token)
+        if self.folded is not None:
+            word = word.translate(FOLD)
+            self.folded.add(word)
+        return word
 
 
 def positive(node: Expr, negated: bool = False) -> set[str]:

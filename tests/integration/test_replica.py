@@ -40,6 +40,7 @@ async def test_snapshot_delta_expiry_and_reconnect(tmp_path: Path) -> None:
             await eventually(lambda: repl.online)
             assert await b.get("keep") == b"before"
             assert await read("FT.SEARCH", "cơ") == [1, b"d1"]
+            assert await read("FT.SEARCH", "co so", "NOACCENTS") == [1, b"d1"]
             with pytest.raises(ReadOnlyError):
                 await b.set("never", b"no")
             await write("FT.ADD", "d2", "dữ liệu")
@@ -59,6 +60,7 @@ async def test_snapshot_delta_expiry_and_reconnect(tmp_path: Path) -> None:
             await eventually(lambda: repl.syncs >= 2)
             assert await b.get("keep") == b"after"
             assert await read("FT.SEARCH", "liệu") == [1, b"d2"]
+            assert await read("FT.SEARCH", "du lieu NOT co", "NOACCENTS") == [1, b"d2"]
     finally:
         await follower.close()
         await primary.close()

@@ -18,3 +18,18 @@ Mỗi ô lần lượt ghi nDCG@10 và Recall@10, lấy trung bình đều giữ
 Các thử nghiệm dùng cùng ID và quy tắc phá hòa. Mốc cơ sở ghép tiêu đề và nội dung, dùng chỉ mục thật. Hai thử nghiệm xếp lại giữ nguyên tập ứng viên. Với cặp âm tiết, nhân điểm cơ sở với 1 cộng tỷ lệ cặp phân biệt xuất hiện theo đúng thứ tự và liền nhau trong cùng trường. BM25F dùng trọng số tiêu đề 2, nội dung 1. Mỗi trường chia tần suất cho `0,25 + 0,75 × độ dài / độ dài trung bình trường`, nhân trọng số rồi cộng hai giá trị trước bước bão hòa với k1 bằng 1,2. IDF tính trên số tài liệu chứa từ ở bất cứ trường nào. Bản đối chứng không dấu dựng lại toàn bộ chỉ mục trên dữ liệu đã bỏ dấu.
 
 Bỏ dấu giúp tìm lại kết quả khi nhập thiếu dấu nhưng cũng có thể đẩy tài liệu sai nghĩa lên trước. Vì thế tìm chính xác vẫn là mặc định. Hai thử nghiệm xếp lại chỉ chạy ngoại tuyến. Các số đo này chưa đủ để chọn trọng số cho dữ liệu thực tế, suy ra hiệu năng hay thay đổi định dạng lưu trữ. Cần đánh giá độc lập trên nhiều chủ đề và truy vấn có hơn 10 kết quả liên quan.
+
+## Kiểm tra trên máy chủ
+
+`uv run python -m benchmarks.accents --runs 3` tạo ba tiến trình độc lập với 50.000 tài liệu, TCP loopback, AOF `everysec`, một client. Mỗi tài liệu gồm “dữ liệu”, một trong bốn cách viết “máy”, “mây”, “may”, “mày” và một mã có hậu tố số. Mỗi cặp truy vấn phải có cùng tổng, 10 ID và điểm trên trang đầu. Trong từng cặp, đảo thứ tự gửi sau mỗi lần đo. Bỏ 10 lần đầu, đo 120 lần mỗi truy vấn. Bảng ghi trung vị p95 của ba lượt.
+
+| Truy vấn đối chứng | Truy vấn với NOACCENTS | Số tài liệu khớp | p95 đối chứng (ms) | p95 không dấu (ms) |
+|---|---|---:|---:|---:|
+| `mã17` | `ma17` | 50 | 0,2166 | 0,3084 |
+| `dữ` | `du` | 50.000 | 10,2303 | 10,3743 |
+| `dữ` | `may` | 50.000 | 10,4272 | 14,0497 |
+| `mã17 AND dữ` | `ma17 AND may` | 50 | 0,2656 | 3,4388 |
+
+Trong hai hàng cuối, “dữ” có cùng tần suất trên mỗi tài liệu với tổng của bốn cách viết. Dùng từ này để so chi phí trên cùng tập kết quả. Máy chủ dò trie khi nhận truy vấn, dùng lại posting nếu chỉ có một cách viết. Gộp bốn danh sách làm tăng độ trễ ngay cả khi giao với một từ hiếm. Trung vị RSS đỉnh của tiến trình tăng từ 71,83 MiB sau khi nạp lên 76,26 MiB sau cả loạt truy vấn. Đỉnh này gồm cả bộ nhớ tạm. Lúc đo còn có tiến trình thử tải dài độc lập. Những số liệu này chỉ mô tả cấu hình trên.
+
+Bộ kiểm thử cũng đối chiếu `NOACCENTS` và bản dựng lại không dấu trên 32 truy vấn có nhãn. Kiểm tra cả thứ tự, điểm và số kết quả. Các phép thử riêng bao gồm AND, OR, NOT, dạng Unicode phân rã, TTL, LRU, ghi đè, xóa, khởi động lại và bản sao.

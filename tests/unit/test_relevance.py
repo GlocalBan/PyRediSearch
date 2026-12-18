@@ -2,7 +2,7 @@ import math
 
 import pytest
 
-from benchmarks.relevance import evaluate, metrics
+from benchmarks.relevance import corpus, evaluate, metrics, plain
 from benchmarks.vietnamese import AMBIGUOUS, DOCUMENTS, TOPICS
 
 
@@ -29,3 +29,18 @@ def test_judgments_and_accent_tradeoff() -> None:
     assert exact["plain"]["recall"] < folded["plain"]["recall"]
     assert folded["plain"] == folded["accented"]
     assert exact["ambiguous"]["ndcg"] > folded["ambiguous"]["ndcg"]
+
+
+def test_noaccents_matches_an_independently_rebuilt_index() -> None:
+    exact, reference = corpus(False), corpus(True)
+    for q in [*TOPICS, *AMBIGUOUS, *(plain(q) for q in TOPICS)]:
+        assert exact.index.search(q.encode(), noaccents=True) == reference.index.search(
+            plain(q).encode()
+        )
+
+
+def test_folded_search_keeps_exact_postings_after_merging_disjoint_terms() -> None:
+    idx = corpus(False).index
+    before = {word: posting.copy() for word, posting in idx.postings.items()}
+    assert idx.search(b"may", noaccents=True)[0] > idx.search("mây".encode())[0]
+    assert idx.postings == before

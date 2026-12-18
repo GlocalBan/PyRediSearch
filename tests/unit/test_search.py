@@ -5,6 +5,7 @@ import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 
+from pyredisearch.search import index
 from pyredisearch.search.query import SearchError
 from pyredisearch.storage.store import Store, Value
 
@@ -123,3 +124,69 @@ def test_index_invariants(ops: list[tuple[int, str]]) -> None:
             assert s.index.postings[word] == {
                 key: v.count(word) for key, v in live.items() if word in v
             }
+
+
+def test_folded_frequency_document_count_and_boolean_scoring() -> None:
+    s = Store()
+    s.put(b"a", doc("má Ma Mã"))
+    s.put(b"b", doc("Mã điện"))
+    s.put(b"c", doc("Điện hộp"))
+    idx = s.index
+    exact = idx.search(b"ma")
+    assert exact[0] == 1
+    total, hits = idx.search(b"ma", noaccents=True)
+    assert total == 2 and [key for key, _ in hits] == [b"a", b"b"]
+    idf = math.log1p(1.5 / 2.5)
+    assert hits[0][1] == pytest.approx(idf * 2.2 * 3 / (3 + 0.3 + 0.9 * 9 / 7))
+    assert hits[1][1] == pytest.approx(idf * 2.2 / (1 + 0.3 + 0.9 * 6 / 7))
+    repeated = normalize("NFD", "(MÁ OR mã) ma").encode()
+    assert idx.search(repeated, noaccents=True) == (total, hits)
+    assert idx.search(b"ma NOT dien", noaccents=True) == (1, hits[:1])
+    assert idx.search(b"NOT MA", noaccents=True) == (1, [(b"c", 0.0)])
+    assert idx.search(b"NOT NOT ma", 1, 1, noaccents=True) == (2, hits[1:])
+    assert idx.search(b"ma") == exact
+    assert idx.search(b"mah", noaccents=True) == (0, [])
+
+
+def test_folded_search_shares_the_live_trie() -> None:
+    s = Store(760, clock=lambda: 10)
+    s.put(b"a", doc("Đà"))
+    s.put(b"b", doc("dạ"))
+    assert s.index.search(b"da", noaccents=True)[0] == 2
+    s.put(b"c", doc("đa"))
+    assert s.evicted == 1
+    s.put(b"b", Value(b"other"))
+    assert s.index.search(b"da", noaccents=True)[1][0][0] == b"c"
+    s.expire(b"c", 10)
+    assert s.index.search(b"da", noaccents=True) == (0, [])
+    assert not s.index.trie.children
+
+
+def test_folded_query_limits_are_cumulative_and_leave_index_intact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = Store()
+    s.put(b"a", doc("ma má me mè"))
+    idx = s.index
+    monkeypatch.setattr(index, "MAX_MERGE", 3)
+    assert idx.search(b"ma", noaccents=True)[0] == 1
+    with pytest.raises(SearchError, match="too broad"):
+        idx.search(b"ma NOT me", noaccents=True)
+    monkeypatch.setattr(index, "MAX_VISITS", 2)
+    with pytest.raises(SearchError, match="too broad"):
+        idx.search(b"ma", noaccents=True)
+    assert idx.search(b"ma me")[0] == 1
+    with pytest.raises(SearchError):
+        idx.search(b" " * 8192 + b"a", noaccents=True)
+
+
+def test_folded_vietnamese_vowels_and_operator_boundaries() -> None:
+    s = Store()
+    s.put(b"a", doc("Á ằ Ấ ê ễ Ẹ Ỵ Ĩ Ơ ỡ ọ ố ứ ũ Đ NÓT"))
+    s.put(b"b", doc("ñ ü Å"))
+    assert s.index.search(b"a e y i o u d not", noaccents=True)[0] == 1
+    assert s.index.search("NÓT".encode(), noaccents=True)[0] == 1
+    assert s.index.search(b"n", noaccents=True) == (0, [])
+    assert s.index.search("ñ".encode(), noaccents=True)[0] == 1
+    assert s.index.search(b"NOT nonexistent", noaccents=True)[0] == 2
+    assert s.index.matches("á") == {b"a"}
