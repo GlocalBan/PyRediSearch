@@ -4,6 +4,8 @@ Cần một node chính PyRediSearch hỗ trợ đồng bộ v2 trên máy cục
 
 Khi bật ACL, dùng [cổng riêng và tệp mã của replica](access.md#bản-sao-và-sao-lưu).
 
+Với node bật TLS, thêm [tệp CA tin cậy](access.md#mã-hóa-kết-nối-bằng-tls) bằng `--tls-ca` cho lệnh `create`. Lệnh `check` chỉ đọc tệp cục bộ.
+
 ## Tạo bản sao
 
 ```bash

@@ -2,6 +2,10 @@
 
 Máy chủ mặc định `127.0.0.1:6379`, một DB số 0, mỗi kết nối có WATCH, hàng đợi MULTI và subscription riêng. Mặc định dùng mạng tin cậy cục bộ. Dùng `--acl-file` để bật xác thực và phân quyền từng kết nối. Không đặt dịch vụ trực tiếp lên Internet.
 
+## TLS
+
+Khi đặt cả `--tls-cert` và `--tls-key`, bắt tay TLS trước frame RESP2 đầu tiên trên cả hai cổng. Cấu hình thiếu hoặc không đọc được sẽ dừng khởi động. Kết nối không hạ cấp sang TCP thuần. Lệnh AUTH vẫn cần khi bật ACL. Xem [cấu hình và giới hạn](../docs/access.md#mã-hóa-kết-nối-bằng-tls).
+
 ## Framing
 
 Một request là `*<argc>\r\n` rồi đúng argc lần `$<n>\r\n<payload đúng n byte>\r\n`. Chỉ nhận mảng phẳng bulk string, không nhận inline, RESP3, null argument hoặc mảng lồng nhau. Số đếm là chữ số ASCII, tối đa 9 chữ số, 1 đến 256 đối số, tối đa 1 MiB mỗi bulk, tối đa 2 MiB mỗi frame. Tên lệnh và option dùng ASCII không phân biệt hoa thường. Key tối đa 1.024 byte. Payload nhị phân có thể chứa CRLF và NUL.

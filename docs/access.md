@@ -43,3 +43,27 @@ Node phụ dùng `--acl-file` cho client đọc và `--upstream-token-file` khi 
 ## Giới hạn
 
 Các lệnh AUTH trên TCP thường truyền mã dưới dạng rõ. CLI chỉ nhận cấu hình ACL trên địa chỉ loopback khi không mã hóa. Chỉ cấp quyền cho tiến trình cục bộ tin cậy. Tệp AOF và bản sao không được mã hóa. Bảo vệ chúng như dữ liệu gốc.
+
+## Mã hóa kết nối bằng TLS
+
+Dùng cùng cặp `--tls-cert` và `--tls-key` để bật TLS cho cả cổng dữ liệu và cổng đồng bộ. Khi bật, hai cổng từ chối TCP thuần. TLS và ACL là hai tùy chọn độc lập. Dùng cả hai để kiểm tra danh tính máy chủ và giới hạn lệnh theo tài khoản.
+
+Chuẩn bị chuỗi chứng chỉ PEM cho node và khóa riêng PEM không mã hóa, chỉ chủ sở hữu được đọc. Đặt các tệp này ngoài Git. Ví dụ dưới đây giả định `work` đã chứa các tệp của bộ thử, gồm `server.crt`, `server.key` và CA tin cậy `ca.crt`. Chứng chỉ cần có địa chỉ IP 127.0.0.1 trong Subject Alternative Name để xác minh kết nối loopback. Dừng node thử nghiệm trước khi dùng lại cổng và tệp nhật ký.
+
+```bash
+python3.13 -m pyredisearch --acl-file "$work/accounts/users.acl" \
+  --aof "$work/log.aof" --replication-port 6390 \
+  --tls-cert "$work/server.crt" --tls-key "$work/server.key"
+```
+
+Từ terminal khác, dùng client hỗ trợ TLS với CA tin cậy của node.
+
+```bash
+redis-cli -2 --tls --cacert "$work/ca.crt" --askpass PING
+python3.13 -m pyredisearch.backup create "$work/tls-copy.aof" \
+  --port 6390 --token-file "$work/accounts/replica.token" --tls-ca "$work/ca.crt"
+```
+
+Trên bản sao, thêm `--upstream-ca "$work/ca.crt"` để xác minh node chính trước khi gửi AUTH, kể cả khi kết nối lại. Cặp `--tls-cert` và `--tls-key` của bản sao chỉ cấu hình cổng nhận client của chính nó. Dùng chứng chỉ và khóa riêng của từng node. Không có chế độ bỏ qua xác minh hoặc thử lại bằng TCP thuần khi có lỗi TLS. Công cụ sao lưu cũng không tạo tệp đích khi xác minh nguồn thất bại.
+
+Các kết nối dùng [SSLContext của Python](https://docs.python.org/3.13/library/ssl.html) với TLS tối thiểu 1.2. Chứng chỉ được đọc trước khi mở dịch vụ. Khởi động lại để nạp chứng chỉ mới. Giới hạn bắt tay là 5 giây và giới hạn đóng phiên TLS là 2 giây. Số kết nối đang bắt tay chưa tính vào giới hạn phiên RESP2. Không có xác thực hai chiều bằng chứng chỉ client.

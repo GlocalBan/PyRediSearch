@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import ssl
 from contextlib import suppress
 from functools import partial
 from time import monotonic
@@ -34,19 +35,33 @@ class Server:
         return None
 
     async def start(
-        self, host: str = "127.0.0.1", port: int = 0, *, replication_port: int | None = None
+        self,
+        host: str = "127.0.0.1",
+        port: int = 0,
+        *,
+        replication_port: int | None = None,
+        tls: ssl.SSLContext | None = None,
     ) -> int:
+        if self.db.access and tls is None and host not in ("127.0.0.1", "::1"):
+            raise ValueError("authenticated plaintext connections require a loopback address")
+
+        async def listen(address: str, number: int, *, sync_only: bool) -> asyncio.Server:
+            return await asyncio.start_server(
+                partial(self.accept, sync_only=sync_only),
+                address,
+                number,
+                start_serving=False,
+                ssl=tls,
+                ssl_handshake_timeout=5 if tls else None,
+                ssl_shutdown_timeout=2 if tls else None,
+            )
+
         if self.db.journal:
             await self.db.journal.start(self.db.store)
         try:
-            self.listener = await asyncio.start_server(self.accept, host, port, start_serving=False)
+            self.listener = await listen(host, port, sync_only=False)
             if replication_port is not None:
-                self.sync_listener = await asyncio.start_server(
-                    partial(self.accept, sync_only=True),
-                    "127.0.0.1",
-                    replication_port,
-                    start_serving=False,
-                )
+                self.sync_listener = await listen("127.0.0.1", replication_port, sync_only=True)
                 await self.sync_listener.start_serving()
             await self.listener.start_serving()
         except BaseException:
@@ -213,12 +228,12 @@ class Server:
                     if incomplete:
                         break
                     await asyncio.sleep(0)
-        except (ConnectionError, TimeoutError):
+        except (ConnectionError, TimeoutError, ssl.SSLError):
             pass
         finally:
             self.last_read.pop(writer, None)
             self.db.sessions.disconnect(client)
             writer.close()
-            with suppress(ConnectionError, TimeoutError):
+            with suppress(ConnectionError, TimeoutError, ssl.SSLError):
                 async with asyncio.timeout(2):
                     await writer.wait_closed()

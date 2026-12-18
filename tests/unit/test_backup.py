@@ -2,6 +2,7 @@ import asyncio
 import hashlib
 import io
 import os
+import ssl
 from pathlib import Path
 from typing import BinaryIO
 
@@ -18,7 +19,7 @@ HISTORY = bytes(range(16))
 
 
 async def write_image(
-    stream: BinaryIO, port: int, budget: int, token: bytes | None
+    stream: BinaryIO, port: int, budget: int, token: bytes | None, *, tls: ssl.SSLContext | None
 ) -> tuple[int, str]:
     stream.write(IMAGE)
     return 9, DIGEST

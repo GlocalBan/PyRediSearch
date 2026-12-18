@@ -19,7 +19,7 @@ uv sync --locked --all-groups
 uv run pyredisearch --port 6379 --fsync everysec
 ```
 
-Mặc định chương trình lắng nghe ở loopback, lưu trạng thái vào `data/appendonly.aof`. Dùng `--no-aof` để chạy thuần RAM. Dùng `--fsync always` khi muốn chờ đồng bộ đĩa trước ACK. Cấu hình `--maxmemory 268435456` tính theo byte logic. Nhấn Ctrl+C để xả hàng đợi và dừng. Mặc định không yêu cầu mật khẩu. Dùng [tài khoản đọc, ghi, quản trị và sao chép](docs/access.md) với `--acl-file` để giới hạn lệnh. Chỉ chạy trên mạng cục bộ tin cậy.
+Mặc định chương trình lắng nghe ở loopback, lưu trạng thái vào `data/appendonly.aof`. Dùng `--no-aof` để chạy thuần RAM. Dùng `--fsync always` khi muốn chờ đồng bộ đĩa trước ACK. Cấu hình `--maxmemory 268435456` tính theo byte logic. Nhấn Ctrl+C để xả hàng đợi và dừng. Mặc định không yêu cầu mật khẩu. Dùng [tài khoản đọc, ghi, quản trị và sao chép](docs/access.md) với `--acl-file` để giới hạn lệnh. Có thể [bật TLS](docs/access.md#mã-hóa-kết-nối-bằng-tls) cho cả dữ liệu, bản sao và sao lưu. Chỉ chạy trên mạng tin cậy.
 
 ## Demo tại một terminal khác
 

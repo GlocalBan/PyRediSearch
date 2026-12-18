@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import ssl
 from collections import deque
 from collections.abc import Iterator
 from contextlib import suppress
@@ -76,15 +77,19 @@ class Replication:
         for feed in self.feeds:
             feed.send(frame, ticket)
 
-    def follow(self, host: str, port: int, token: bytes | None = None) -> None:
+    def follow(
+        self, host: str, port: int, token: bytes | None = None, *, tls: ssl.SSLContext | None = None
+    ) -> None:
         if self.db.journal or self.db.store.nodes or self.feeds or self.task:
             raise CommandError("ERR REPLICAOF requires an empty volatile node")
         if not 1 <= port <= 65535:
             raise CommandError("ERR invalid port")
+        if token and not tls and host not in ("127.0.0.1", "::1"):
+            raise CommandError("ERR refusing to send credentials without TLS off loopback")
         self.history = b""
         self.backlog.clear()
         self.offset = self.backlog_bytes = 0
-        self.task = asyncio.create_task(self._follow(host, port, token))
+        self.task = asyncio.create_task(self._follow(host, port, token, tls))
 
     async def close(self) -> None:
         if self.task:
@@ -179,11 +184,15 @@ class Replication:
         finally:
             self.feeds.discard(feed)
 
-    async def _follow(self, host: str, port: int, token: bytes | None) -> None:
+    async def _follow(
+        self, host: str, port: int, token: bytes | None, tls: ssl.SSLContext | None
+    ) -> None:
         while True:
             try:
                 async with asyncio.timeout(5):
-                    reader, writer = await asyncio.open_connection(host, port)
+                    reader, writer = await asyncio.open_connection(
+                        host, port, ssl=tls, ssl_shutdown_timeout=2 if tls else None
+                    )
                 try:
                     await request_sync(reader, writer, self.history, self.offset, token)
                     await self._receive(reader)

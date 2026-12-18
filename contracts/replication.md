@@ -10,6 +10,8 @@ Ví dụ trên cùng máy, chạy node chính với `--port 6379 --replication-p
 
 Khi [bật ACL](../docs/access.md), cổng dữ liệu từ chối mở luồng ngay cả khi chưa cấu hình cổng riêng. Trên cổng riêng, client gửi `AUTH replica token` và phải nhận `+OK` trước khi gửi PY.SYNC. Nếu thiếu AUTH hoặc sai thông tin, máy chủ báo lỗi và đóng socket. Không mở ảnh hay hàng delta trước khi xác thực thành công. Các quy tắc dưới đây áp dụng sau bước này.
 
+Khi bật TLS, bản sao dùng `--upstream-ca` và công cụ sao lưu dùng `--tls-ca` để kiểm tra chứng chỉ và tên hoặc IP nguồn trước mọi AUTH và PY.SYNC. Không có bản tin bắt tay dạng rõ trên cổng TLS. Chỉ tùy chọn khởi động mới nhận đường dẫn tệp CA và mã truy cập, lệnh REPLICAOF vẫn chỉ phục vụ trường hợp loopback không yêu cầu chúng.
+
 ## Trạng thái và giới hạn
 
 Mỗi lệnh làm thay đổi dữ liệu sinh một frame chứa các hiệu ứng cuối cùng. Một EXEC làm thay đổi nhiều khóa cũng chỉ tăng offset một lần. Không tăng offset cho GET, heartbeat, thu gọn AOF hoặc TTL tự hết hạn. Hạn chót trong frame là thời điểm tuyệt đối. Offset đếm frame của phiên chạy, không phải vị trí byte trong tệp hay bằng chứng fsync.
