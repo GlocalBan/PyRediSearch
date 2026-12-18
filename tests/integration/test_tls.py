@@ -250,3 +250,52 @@ async def test_dashboard_uses_verified_tls_for_live_info(
     finally:
         await feed.aclose()
         await server.close()
+
+
+async def test_redis_cli_tls_roles_and_vietnamese_search(
+    material: tuple[Path, Path, Path],
+) -> None:
+    cli = shutil.which("redis-cli")
+    if cli is None:
+        pytest.skip("redis-cli required for the native client test")
+    cert, key, root = material
+    server = Server(Database(access=Access.load(root / "users.acl")))
+    port = await server.start(tls=server_tls(cert, key))
+
+    async def call(user: str, *args: str) -> bytes:
+        token = await asyncio.to_thread(read_token, root / f"{user}.token")
+        process = await asyncio.create_subprocess_exec(
+            cli,
+            "-2",
+            "--raw",
+            "--tls",
+            "--cacert",
+            str(cert),
+            "-h",
+            "127.0.0.1",
+            "-p",
+            str(port),
+            "--user",
+            user,
+            *args,
+            env={"REDISCLI_AUTH": token.decode("ascii")},
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            out, err = await asyncio.wait_for(process.communicate(), 5)
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+        assert process.returncode == 0 and not err
+        return out.rstrip(b"\n")
+
+    try:
+        assert await call("writer", "FT.ADD", "doc", "Điện toán") == b"OK"
+        assert await call("default", "FT.DEL", "doc") == b"NOPERM command not allowed"
+        assert await call("default", "FT.SEARCH", "dien toan") == b"0"
+        assert await call("default", "FT.SEARCH", "dien toan", "NOACCENTS") == b"1\ndoc"
+        assert await call("default", "FT.SUGGEST", "di", "NOACCENTS", "1") == "điện".encode()
+    finally:
+        await server.close()

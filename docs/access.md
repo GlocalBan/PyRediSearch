@@ -82,6 +82,10 @@ uv run --group dashboard uvicorn dashboard.app:app --host 127.0.0.1 --port 8000
 
 Trang gửi truy vấn bằng POST tới `/search` với hai trường JSON `q` và `noaccents`. Các ứng dụng đang dùng GET vẫn hoạt động, nhưng nội dung có thể đi vào nhật ký URL. Kết quả trả tối đa 10 ID và điểm. Khi mở dashboard, luồng `/events` đọc INFO mỗi giây. Nếu mất kết nối, máy chủ web gửi trạng thái ngoại tuyến và nạp lại thông tin kết nối khi thử lại. Cổng giám sát hiển thị vị trí đồng bộ, số bản ghi chờ ghi AOF và số lệnh dở quá hạn.
 
+## Kiểm tra với redis-cli
+
+Chạy `uv run pytest -q tests/integration/test_tls.py -k redis_cli` với OpenSSL và redis-cli hỗ trợ TLS. Bài thử tạo chứng chỉ và tài khoản tạm, ghi một tài liệu bằng `writer`, thử xóa bằng `default` rồi kiểm tra tìm kiếm và gợi ý có dấu. Chỉ tiến trình con của client nhận mã tạm qua `REDISCLI_AUTH`. CI cài client khi cần. Máy phát triển thiếu công cụ sẽ bỏ qua bài thử này.
+
 ## Quyền tệp dữ liệu
 
 Dùng một thư mục riêng của tài khoản chạy dịch vụ. [Quy tắc mở nhật ký](../contracts/aof-format.md#replay-và-rewrite) áp dụng cả khi tắt xác thực. Máy chủ giới hạn quyền của tệp mới, không đổi quyền các tệp hiện có khi mở lại. Khi nâng cấp, kiểm tra cả AOF, tệp khóa và thư mục cha. Nếu AOF đang dùng đường dẫn qua liên kết tượng trưng, chuyển cấu hình sang đường dẫn tệp thật khi máy chủ đã dừng. Dùng [bản sao độc lập](backup.md) để phục hồi. Không dùng liên kết cứng tới tệp đang ghi. TLS chỉ bảo vệ đường truyền, dữ liệu trên đĩa vẫn ở dạng đọc được.

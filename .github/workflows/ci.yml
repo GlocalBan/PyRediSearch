@@ -22,7 +22,15 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run ruff check .
       - run: uv run mypy --strict
-      - run: uv run pytest -q
+      - name: Check TLS and role permissions with the native RESP2 client
+        run: |
+          if ! command -v redis-cli >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends redis-tools
+          fi
+          redis-cli --version
+          openssl version
+          uv run pytest -q
   container:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -60,6 +68,7 @@ jobs:
             if redis-cli -2 -p 6381 --raw PING 2>/dev/null | grep -qx PONG; then break; fi
             sleep 1
           done
+          test "$(redis-cli -2 -p 6381 --raw FT.SUGGEST di NOACCENTS 1)" = 'điện'
           test "$(redis-cli -2 -p 6381 --raw FT.SEARCH 'dien toan' NOACCENTS)" = "$(printf '1\nci:doc')"
           test "$(redis-cli -2 --raw FT.SEARCH 'dien toan' NOACCENTS)" = 0
       - if: always()
