@@ -2,6 +2,12 @@
 
 Dùng `--replicaof HOST PORT` trên tiến trình phụ hoặc `REPLICAOF 127.0.0.1 port` trên node RAM rỗng chạy `--no-aof`. Lệnh runtime chỉ cho phép loopback. Node có dữ liệu, journal, kết nối đang phát hoặc đã là bản sao không được đổi vai trò. Không ghi AOF trên bản sao. Hai phía cần đồng hồ và maxmemory phù hợp. Chỉ sử dụng trên mạng tin cậy. Giao thức chưa có TLS, xác thực, quorum hay tự động chuyển vai trò.
 
+## Tách cổng đồng bộ
+
+Để giữ cách dùng cũ, mặc định node chính nhận PY.SYNC làm yêu cầu đầu tiên trên cổng dữ liệu. Khi đặt `--replication-port 6390`, chỉ cổng riêng trên `127.0.0.1` nhận PY.SYNC v1 và v2, kể cả khi cổng dữ liệu lắng nghe trên địa chỉ khác. Yêu cầu mở luồng trên cổng dữ liệu bị từ chối bằng NOPERM. Cổng riêng từ chối lệnh dữ liệu, quản trị và pipeline. Nếu không mở được cả hai cổng, máy chủ nhả các socket cùng khóa AOF trước khi báo lỗi.
+
+Ví dụ trên cùng máy, chạy node chính với `--port 6379 --replication-port 6390`, node phụ với `--port 6380 --replicaof 127.0.0.1 6390`. Ứng dụng tiếp tục gửi lệnh đến 6379 hoặc đọc tại 6380. Dùng cổng 6390 khi sao lưu. Các tiến trình cùng máy có thể kết nối loopback. Chỉ dùng cấu hình này trong môi trường cục bộ tin cậy.
+
 ## Trạng thái và giới hạn
 
 Mỗi lệnh làm thay đổi dữ liệu sinh một frame chứa các hiệu ứng cuối cùng. Một EXEC làm thay đổi nhiều khóa cũng chỉ tăng offset một lần. Không tăng offset cho GET, heartbeat, thu gọn AOF hoặc TTL tự hết hạn. Hạn chót trong frame là thời điểm tuyệt đối. Offset đếm frame của phiên chạy, không phải vị trí byte trong tệp hay bằng chứng fsync.

@@ -4,6 +4,7 @@ services:
       context: ..
       dockerfile: docker/Dockerfile
     image: pyredisearch:local
+    command: ["--replication-port", "6390"]
     user: "10001:10001"
     read_only: true
     cap_drop: [ALL]

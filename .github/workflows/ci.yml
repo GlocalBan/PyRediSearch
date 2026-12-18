@@ -48,7 +48,8 @@ jobs:
           test "$(redis-cli -2 --raw FT.ADD ci:doc 'Điện toán')" = OK
           test "$(redis-cli -2 --raw FT.SEARCH 'dien toan')" = 0
           compose=(docker compose -f docker/compose.yaml)
-          report=$("${compose[@]}" exec -T db python -m pyredisearch.backup create /data/snapshot.aof)
+          "${compose[@]}" exec -T db python -c 'import socket; s=socket.create_connection(("127.0.0.1",6379),2); s.sendall(b"*1\r\n$7\r\nPY.SYNC\r\n"); assert s.makefile("rb").readline().startswith(b"-NOPERM")'
+          report=$("${compose[@]}" exec -T db python -m pyredisearch.backup create /data/snapshot.aof --port 6390)
           digest=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["sha256"])' <<< "$report")
           "${compose[@]}" exec -T db python -m pyredisearch.backup check /data/snapshot.aof --sha256 "$digest"
           "${compose[@]}" exec -T db cp /data/snapshot.aof /data/restore.aof

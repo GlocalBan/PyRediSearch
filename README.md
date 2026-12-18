@@ -68,6 +68,8 @@ redis-cli -2 -p 6380 INFO
 redis-cli -2 -p 6380 FT.SEARCH python
 ```
 
+Có thể [tách cổng đồng bộ](contracts/replication.md#tách-cổng-đồng-bộ) bằng `--replication-port 6390` trên node chính. Khi đó node phụ và lệnh sao lưu kết nối tới 6390 trên loopback, ứng dụng vẫn dùng cổng dữ liệu.
+
 ## Sao lưu khi máy chủ đang chạy
 
 [Quy trình sao lưu và phục hồi thử](docs/backup.md) dùng `python -m pyredisearch.backup create` để lấy ảnh từ node chính trên loopback. Công cụ thử đọc lại dữ liệu và dựng chỉ mục trước khi tạo tên đích. Dùng `check --sha256` để xác minh một bản sao mà không sửa tệp. Cần tên đích mới trong thư mục có sẵn.
@@ -88,6 +90,7 @@ uv run python -m benchmarks.reconnect --quick --runs 1
 uv run python -m benchmarks.relevance
 uv run python -m benchmarks.accents --quick --runs 1
 uv run python -m benchmarks.soak --seconds 10 --interval 3
+uv run python -m benchmarks.idle
 ```
 
 Benchmark dựng server riêng trên cổng tạm và kiểm nội dung phản hồi. `benchmarks.mixed` đo độ trễ GET khi tìm kiếm và thu gọn AOF, có thể thêm `--quick --runs 1` để chạy nhanh. Chaos test chỉ gửi SIGKILL đến tiến trình con do chính test tạo. Bộ test không cần Redis server cài sẵn. Xem [dữ liệu KV và tìm kiếm](docs/benchmark-final.json) và [kết quả tải hỗn hợp](docs/benchmark-mixed.csv).
@@ -101,7 +104,7 @@ docker image inspect pyredisearch:local --format '{{.Size}}'
 docker compose -f docker/compose.yaml down
 ```
 
-Dừng server chạy từ source trước khi dùng cổng 6379 cho Compose. Compose chạy node chính với UID 10001, root filesystem chỉ đọc và volume riêng cho `/data`. Dashboard chạy bên ngoài container. Job Docker trên GitHub Actions đã kiểm tra PING và UID thực tế. [Kích thước image đo trên runner](docs/benchmark.md#4-khôi-phục-bộ-nhớ-và-tính-đúng) là 43,14 MB.
+Dừng server chạy từ source trước khi dùng cổng 6379 cho Compose. Compose chạy node chính với UID 10001, root filesystem chỉ đọc và volume riêng cho `/data`. Dashboard chạy bên ngoài container. Compose chỉ công bố cổng dữ liệu 6379 trên loopback máy chủ. Cổng 6390 dành riêng cho [đồng bộ và sao lưu trong container](docs/backup.md#sao-lưu-với-compose). Job Docker kiểm tra UID, cấu hình bộ nhớ 768 MiB và phục hồi bản sao trên tiến trình riêng bằng redis-cli. [Kích thước image đo trên runner](docs/benchmark.md#4-khôi-phục-bộ-nhớ-và-tính-đúng) là 43,14 MB.
 
 ## Đọc mã
 

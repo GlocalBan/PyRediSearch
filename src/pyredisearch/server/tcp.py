@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from contextlib import suppress
+from functools import partial
 from time import monotonic
 
 from pyredisearch.protocol.resp import Parser, ProtocolError, error
@@ -23,15 +24,32 @@ class Server:
         self.timer: asyncio.Task[None] | None = None
         self.last_read: dict[asyncio.StreamWriter, float] = {}
         self.listener: asyncio.Server | None = None
+        self.sync_listener: asyncio.Server | None = None
 
-    async def start(self, host: str = "127.0.0.1", port: int = 0) -> int:
+    @property
+    def replication_port(self) -> int | None:
+        if self.sync_listener and self.sync_listener.sockets:
+            return int(self.sync_listener.sockets[0].getsockname()[1])
+        return None
+
+    async def start(
+        self, host: str = "127.0.0.1", port: int = 0, *, replication_port: int | None = None
+    ) -> int:
         if self.db.journal:
             await self.db.journal.start(self.db.store)
         try:
-            self.listener = await asyncio.start_server(self.accept, host, port, limit=65536)
+            self.listener = await asyncio.start_server(self.accept, host, port, start_serving=False)
+            if replication_port is not None:
+                self.sync_listener = await asyncio.start_server(
+                    partial(self.accept, sync_only=True),
+                    "127.0.0.1",
+                    replication_port,
+                    start_serving=False,
+                )
+                await self.sync_listener.start_serving()
+            await self.listener.start_serving()
         except BaseException:
-            if self.db.journal:
-                await self.db.journal.close()
+            await self.close()
             raise
         self.timer = asyncio.create_task(self.expire())
         return int(self.listener.sockets[0].getsockname()[1])
@@ -50,11 +68,13 @@ class Server:
                     if now - last >= 120:
                         writer.close()
 
-    def accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    def accept(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, *, sync_only: bool = False
+    ) -> None:
         if len(self.clients) >= MAX_CLIENTS:
             writer.close()
             return
-        task = asyncio.create_task(self.handle(reader, writer))
+        task = asyncio.create_task(self.handle(reader, writer, sync_only=sync_only))
         self.clients[task] = writer
         task.add_done_callback(self.done)
 
@@ -64,14 +84,15 @@ class Server:
             logging.error("TCP handler failed", exc_info=exc)
 
     async def close(self) -> None:
-        if self.listener:
-            self.listener.close()
+        listeners = [s for s in (self.listener, self.sync_listener) if s is not None]
+        for listener in listeners:
+            listener.close()
         for writer in self.clients.values():
             writer.close()
         if self.clients:
             await asyncio.gather(*tuple(self.clients), return_exceptions=True)
-        if self.listener:
-            await self.listener.wait_closed()
+        for listener in listeners:
+            await listener.wait_closed()
         if self.timer:
             self.timer.cancel()
             await asyncio.gather(self.timer, return_exceptions=True)
@@ -79,7 +100,9 @@ class Server:
         if self.db.journal:
             await self.db.journal.close()
 
-    async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    async def handle(
+        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, *, sync_only: bool
+    ) -> None:
         parser = Parser()
         client = Session(writer)
         log = self.db.journal
@@ -125,7 +148,13 @@ class Server:
                                 incomplete = True
                                 break
                             frame_deadline = None
-                            if first and request[0] == b"PY.SYNC":
+                            if sync_only or (first and request[0] == b"PY.SYNC"):
+                                if not sync_only and self.sync_listener:
+                                    writer.write(error("NOPERM replication requires its own port"))
+                                    return
+                                if request[0] != b"PY.SYNC" or parser.compact():
+                                    writer.write(error("ERR expected a single PY.SYNC"))
+                                    return
                                 self.last_read.pop(writer, None)
                                 await self.db.replication.stream(reader, writer, request[1:])
                                 return

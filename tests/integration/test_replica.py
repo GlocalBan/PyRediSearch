@@ -23,10 +23,11 @@ async def eventually(condition: Callable[[], bool]) -> None:
     raise AssertionError("state not reached")
 
 
-async def test_snapshot_delta_expiry_and_reconnect(tmp_path: Path) -> None:
+@pytest.mark.parametrize("dedicated", [False, True])
+async def test_snapshot_delta_expiry_and_reconnect(tmp_path: Path, dedicated: bool) -> None:
     primary = Server(Database(Store(), Journal(tmp_path / "log", "always")))
     follower = Server(Database())
-    port = await primary.start()
+    port = await primary.start(replication_port=0 if dedicated else None)
     target = await follower.start()
     repl = follower.db.replication
     try:
@@ -38,7 +39,7 @@ async def test_snapshot_delta_expiry_and_reconnect(tmp_path: Path) -> None:
             read: Callable[..., Awaitable[object]] = b.execute_command
             await a.set("keep", b"before")
             await write("FT.ADD", "d1", "cơ sở")
-            await read("REPLICAOF", "127.0.0.1", port)
+            await read("REPLICAOF", "127.0.0.1", primary.replication_port or port)
             await eventually(lambda: repl.online)
             assert await b.get("keep") == b"before"
             assert await read("FT.SEARCH", "cơ") == [1, b"d1"]

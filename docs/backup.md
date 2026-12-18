@@ -39,3 +39,16 @@ redis-cli -2 -p 6381 FT.SEARCH "du lieu" NOACCENTS
 ```
 
 TTL giữ hạn tuyệt đối nên số khóa có thể giảm theo thời gian dù SHA-256 của ảnh vẫn đúng. Dừng tiến trình phục hồi bằng Ctrl+C. Chỉ mở bản chép để chạy thử vì máy chủ có thể nối thêm dữ liệu hoặc xử lý phần đuôi khi khởi động. Mỗi lần chạy lại quy trình cần thư mục mới. Tệp báo cáo và bản sao có thể chứa thông tin riêng của ứng dụng, không đưa chúng vào Git.
+
+## Sao lưu với Compose
+
+Compose của dự án tách cổng đồng bộ 6390 và giữ nó trên loopback trong container. Khi dịch vụ đang chạy, tạo bản sao với tên mới trong volume, sao chép ra máy chủ rồi kiểm tra lại SHA-256 bằng công cụ ở trên.
+
+```bash
+backup_dir=$(mktemp -d)
+name="snapshot-$(date -u +%Y%m%dT%H%M%SZ).aof"
+docker compose -f docker/compose.yaml exec -T db python -m pyredisearch.backup create "/data/$name" --port 6390 > "$backup_dir/report.json" &&
+docker compose -f docker/compose.yaml cp "db:/data/$name" "$backup_dir/snapshot.aof"
+```
+
+Mỗi lần thành công sẽ để lại một ảnh trên volume. Theo dõi dung lượng trống và chỉ dọn ảnh cũ khi đã có bản sao bên ngoài được kiểm tra. Nếu chạy trực tiếp bằng Python với `--replication-port`, thay cổng 6379 ở ví dụ tạo bản sao bằng cổng riêng đó.
