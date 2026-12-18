@@ -2,7 +2,7 @@
 
 import asyncio
 import threading
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path
 
 import pytest
@@ -364,3 +364,51 @@ async def test_idle_sweep_exempts_complete_commands_waiting_for_disk(
         writer.close()
         other.close()
         await server.close()
+
+
+async def test_server_compacts_growing_log_and_recovers_concurrent_delta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "history"
+    loop = asyncio.get_running_loop()
+    started, release = asyncio.Event(), threading.Event()
+
+    def slow(file: Path, snapshot: Snapshot) -> None:
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(8)
+        write_snapshot(file, snapshot)
+
+    monkeypatch.setattr(journal_module, "write_snapshot", slow)
+    log = Journal(path, "everysec", auto_rewrite_min_bytes=1024)
+    server = Server(Database(journal=log))
+    port = await server.start()
+    try:
+        async with Redis(host="127.0.0.1", port=port, protocol=2) as client:
+            call: Callable[..., Awaitable[object]] = client.execute_command
+            for i in range(12):
+                await client.set("k", bytes([i]) * 100)
+            await asyncio.wait_for(started.wait(), 5)
+            before = await client.info()
+            assert before["aof_rewrite_status"] == "running"
+            assert before["aof_auto_rewrite_min_bytes"] == 1024
+            assert before["aof_current_size"] == path.stat().st_size
+            assert before["aof_base_size"] == len(MAGIC)
+            with pytest.raises(ResponseError, match="rewrite in progress"):
+                await call("BGREWRITEAOF")
+            await call("FT.ADD", "d", "dữ liệu")
+            release.set()
+            assert log.rewrite
+            await asyncio.wait_for(log.rewrite, 5)
+            after = await client.info()
+            assert after["aof_rewrites"] == 1 and not after["aof_rewrite_failures"]
+            assert after["aof_rewrite_status"] == "ok"
+            assert after["aof_current_size"] == after["aof_base_size"] == path.stat().st_size
+            assert after["aof_current_size"] < before["aof_current_size"]
+    finally:
+        release.set()
+        await server.close()
+    recovered, disk = Store(), Disk(path)
+    disk.open(recovered)
+    disk.close()
+    assert recovered.get(b"k") == Value(bytes([11]) * 100)
+    assert recovered.index.search(b"du lieu", noaccents=True)[0] == 1

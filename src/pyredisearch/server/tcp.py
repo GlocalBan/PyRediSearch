@@ -81,6 +81,8 @@ class Server:
             if now >= next_scan:
                 next_scan = now + 1
                 self.close_idle(now)
+                if self.db.journal:
+                    self.db.journal.compact(self.db.store, automatic=True)
 
     def close_idle(self, now: float) -> None:
         for writer, last in self.idle_since.items():

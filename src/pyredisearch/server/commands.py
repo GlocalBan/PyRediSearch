@@ -253,6 +253,13 @@ class Database:
             "aof_enabled": int(self.journal is not None),
             "aof_queued_frames": self.journal.queue.qsize() if self.journal else 0,
             "aof_pending_bytes": self.journal.pending if self.journal else 0,
+            "aof_current_size": self.journal.end if self.journal else 0,
+            "aof_base_size": self.journal.base_size if self.journal else 0,
+            "aof_auto_rewrite_min_bytes": self.journal.auto_rewrite_min_bytes
+            if self.journal
+            else 0,
+            "aof_rewrites": self.journal.rewrites if self.journal else 0,
+            "aof_rewrite_failures": self.journal.rewrite_failures if self.journal else 0,
             "aof_rewrite_status": self.journal.rewrite_status if self.journal else "off",
             "aof_fsync": self.journal.policy if self.journal else "off",
             "aof_failed": int(bool(self.journal and self.journal.failed)),
@@ -425,10 +432,8 @@ class Database:
             case b"BGREWRITEAOF":
                 if not self.journal:
                     raise CommandError("ERR AOF disabled")
-                if self.journal.rewrite and not self.journal.rewrite.done():
+                if not self.journal.compact(s):
                     raise CommandError("ERR rewrite in progress")
-                s.expire_due()
-                self.journal.compact(tuple(s.items()))
                 return b"+Background append only file rewriting started\r\n"
             case b"INFO":
                 return self.info()

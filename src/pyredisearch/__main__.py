@@ -22,7 +22,11 @@ async def serve(
     stop = asyncio.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         asyncio.get_running_loop().add_signal_handler(sig, stop.set)
-    journal = None if args.no_aof or args.replicaof else Journal(args.aof, args.fsync)
+    journal = (
+        None
+        if args.no_aof or args.replicaof
+        else Journal(args.aof, args.fsync, auto_rewrite_min_bytes=args.auto_rewrite_min_bytes)
+    )
     server = Server(
         Database(
             Store(args.maxmemory), journal, access=access, max_search_work=args.max_search_work
@@ -62,6 +66,12 @@ def main() -> None:
         help="Limit estimated ID and scoring work per FT.SEARCH or EXEC (0 disables)",
     )
     parser.add_argument("--aof", type=Path, default=Path("data/appendonly.aof"))
+    parser.add_argument(
+        "--auto-rewrite-min-bytes",
+        type=int,
+        default=0,
+        help="Rewrite AOF after its size doubles and reaches this minimum (0 disables)",
+    )
     parser.add_argument("--no-aof", action="store_true")
     parser.add_argument("--fsync", choices=["always", "everysec", "no"], default="everysec")
     parser.add_argument(
@@ -87,6 +97,10 @@ def main() -> None:
             parser.error("a read replica cannot serve replication")
     if args.maxmemory <= 0:
         parser.error("maxmemory must be positive")
+    if args.auto_rewrite_min_bytes < 0:
+        parser.error("auto-rewrite-min-bytes must be non-negative")
+    if args.auto_rewrite_min_bytes and (args.no_aof or args.replicaof):
+        parser.error("--auto-rewrite-min-bytes requires a local AOF")
     if args.max_search_work < 0:
         parser.error("max-search-work must be non-negative")
     if bool(args.tls_cert) != bool(args.tls_key):

@@ -46,3 +46,11 @@ Công cụ tạo tệp tạm riêng trong thư mục đích, kiểm tra thứ t�
 `check` mở tệp chỉ đọc và từ chối cả frame cuối dở dang. Không sửa chữa hoặc tạo tệp khóa. Cần bản ghi SHA-256 độc lập để phát hiện trường hợp mất trọn một hoặc nhiều frame ở cuối mà phần còn lại vẫn hợp lệ. SHA-256 không xác nhận danh tính nguồn. Dùng thư mục riêng trên hệ thống tệp POSIX hỗ trợ liên kết cứng. Chỉ kiểm tra ảnh tĩnh từ nguồn tin cậy.
 
 Xem [quy trình tạo bản sao và phục hồi thử](../docs/backup.md).
+
+## Tự động thu gọn
+
+Bật bằng `--auto-rewrite-min-bytes 67108864` nếu muốn bắt đầu xét từ 64 MiB. Mặc định 0 chỉ thu gọn khi gọi `BGREWRITEAOF`. Ngưỡng dương yêu cầu node chính có AOF. Máy chủ từ chối số âm.
+
+Khoảng mỗi giây, máy chủ chỉ tạo ảnh nếu tệp đã đạt ngưỡng, kích thước ít nhất gấp đôi mốc cơ sở, nhật ký còn ghi được và không có lần thu gọn đang chạy. Mốc đầu là số byte sau replay và sửa đuôi. Mỗi lần thay tệp thành công, kể cả theo yêu cầu thủ công, mốc chuyển thành kích thước tệp mới gồm cả phần ghi thêm trong lúc dựng ảnh. Khởi động lại giữ tệp hiện có làm mốc mới. Nếu đã có tệp rất lớn, có thể gọi `BGREWRITEAOF` trước.
+
+Hai cách khởi chạy dùng chung quy trình chốt ảnh và chuyển tệp. Nếu tạo ảnh tạm thất bại, máy chủ vẫn ghi vào AOF hiện tại và chờ tối thiểu 60 giây trước khi tự thử lại. Có thể thử thủ công sớm hơn. Lỗi ở bước cài đặt tệp hoặc ghi nhật ký chính khóa đường ghi như trước, cần kiểm tra và khởi động lại. Ngưỡng không giới hạn cứng dung lượng đĩa. Cần chỗ trống cho cả tệp cũ, ảnh mới và phần ghi thêm. Chụp danh sách giá trị sống vẫn cần thời gian và bộ nhớ tỉ lệ với số khóa trên event loop. I/O và mã hóa ảnh chạy ở luồng nền.

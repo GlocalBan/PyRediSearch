@@ -14,9 +14,14 @@ MAX_PENDING = 32 << 20
 
 
 class Journal:
-    def __init__(self, path: Path, policy: str) -> None:
+    def __init__(self, path: Path, policy: str, *, auto_rewrite_min_bytes: int = 0) -> None:
         if policy not in {"always", "everysec", "no"}:
             raise ValueError("unknown fsync policy")
+        if auto_rewrite_min_bytes < 0:
+            raise ValueError("negative auto rewrite threshold")
+        self.auto_rewrite_min_bytes = auto_rewrite_min_bytes
+        self.base_size = self.rewrites = self.rewrite_failures = 0
+        self.retry_after = 0.0
         self.disk = Disk(path)
         self.policy = policy
         self.queue: asyncio.Queue[bytes] = asyncio.Queue(4096)
@@ -30,7 +35,7 @@ class Journal:
         self.rewrite_status = "idle"
 
     async def start(self, store: Store) -> None:
-        self.end = await asyncio.to_thread(self.disk.open, store)
+        self.end = self.base_size = await asyncio.to_thread(self.disk.open, store)
         self.worker = asyncio.create_task(self._write())
 
     @property
@@ -53,14 +58,24 @@ class Journal:
             await ticket.wait()
         return not self.failed
 
-    def compact(self, snapshot: Snapshot) -> None:
-        if self.rewrite and not self.rewrite.done():
-            raise RuntimeError("rewrite in progress")
+    def compact(self, store: Store, *, automatic: bool = False) -> bool:
+        if self.failed or (self.rewrite and not self.rewrite.done()):
+            return False
+        if automatic and (
+            not self.auto_rewrite_min_bytes
+            or self.end < max(self.auto_rewrite_min_bytes, self.base_size * 2)
+            or monotonic() < self.retry_after
+        ):
+            return False
+        # Capture a live image and the exact corresponding offset without yielding.
+        store.expire_due()
+        snapshot = tuple(store.items())
         # Each queued byte is accounted for, including the batch inside to_thread.
         self.rewrite_status = "running"
         self.rewrite = asyncio.create_task(
             self._rewrite(snapshot, self.end + self.pending, self.tail)
         )
+        return True
 
     async def _rewrite(self, snapshot: Snapshot, offset: int, target: Ticket | None) -> None:
         try:
@@ -72,14 +87,20 @@ class Journal:
                     self.rewrite_status = "failed"
                     return
                 try:
-                    self.end = await asyncio.to_thread(self.disk.install, offset)
+                    self.end = self.base_size = await asyncio.to_thread(self.disk.install, offset)
                 except OSError:
                     self.failed = True
                     raise
+            self.rewrites += 1
+            self.retry_after = 0.0
             self.rewrite_status = "ok"
         except OSError:
             self.rewrite_status = "failed"
             logging.exception("AOF rewrite failed")
+        finally:
+            if self.rewrite_status == "failed":
+                self.rewrite_failures += 1
+                self.retry_after = monotonic() + 60
 
     async def _batch(self) -> list[bytes]:
         batch: list[bytes] = []

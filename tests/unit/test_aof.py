@@ -139,7 +139,7 @@ async def test_rewrite_preserves_live_delta(
     for k in (b"a", b"b"):
         store.put(k, Value(k))
         log.submit(store.take_changes())
-    log.compact(tuple(store.items()))
+    assert log.compact(store)
     store.get(b"a", touch=True)
     store.put(b"c", Value(b"c"))
     log.submit(store.take_changes())
@@ -308,3 +308,102 @@ def test_existing_permissions_preserved_and_fifo_rejected(tmp_path: Path) -> Non
     os.mkfifo(path)
     with pytest.raises(OSError, match="regular file"):
         disk.open(Store())
+
+
+async def test_automatic_rewrite_uses_completed_bytes_and_resets_growth_baseline(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "log"
+    value = Value(b"x" * 120)
+    frame = encode(((b"k", value),))
+    threshold = len(MAGIC) + 2 * len(frame)
+    store = Store()
+    log = Journal(path, "always", auto_rewrite_min_bytes=threshold)
+    await log.start(store)
+    try:
+        assert log.base_size == len(MAGIC)
+        for _ in range(2):
+            store.put(b"k", value)
+            log.submit(store.take_changes())
+            assert not log.compact(store, automatic=True)
+            assert await log.barrier()
+        assert log.end == threshold
+        assert log.compact(store, automatic=True)
+        assert log.rewrite and not log.compact(store) and not log.compact(store, automatic=True)
+        await log.rewrite
+        assert log.end == log.base_size == path.stat().st_size == len(MAGIC) + len(frame)
+        assert log.rewrites == 1
+        store.put(b"k", value)
+        log.submit(store.take_changes())
+        assert await log.barrier()
+        assert log.end == threshold and log.end < log.base_size * 2
+        assert not log.compact(store, automatic=True)
+        assert log.compact(store)
+        assert log.rewrite
+        await log.rewrite
+        assert log.rewrites == 2
+    finally:
+        await log.close()
+
+    log = Journal(path, "always", auto_rewrite_min_bytes=1)
+    await log.start(Store())
+    try:
+        assert log.base_size == log.end == len(MAGIC) + len(frame)
+        assert not log.compact(store, automatic=True)
+    finally:
+        await log.close()
+
+
+async def test_auto_rewrite_backs_off_after_snapshot_error_and_respects_ttl(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = 1000
+    store = Store(clock=lambda: now)
+    path = tmp_path / "log"
+    monkeypatch.setattr(module, "monotonic", lambda: now / 1000)
+    log = Journal(path, "always", auto_rewrite_min_bytes=1)
+    await log.start(store)
+
+    def fail(file: Path, snapshot: Snapshot) -> None:
+        raise OSError("cannot write snapshot")
+
+    try:
+        store.put(b"old", Value(b"gone", True, 1002))
+        log.submit(store.take_changes())
+        assert await log.barrier()
+        with monkeypatch.context() as patch:
+            patch.setattr(module, "write_snapshot", fail)
+            assert log.compact(store, automatic=True)
+            assert log.rewrite
+            await log.rewrite
+        assert log.rewrite_status == "failed" and log.rewrite_failures == 1
+        assert not log.failed
+        now += 59_999
+        assert not log.compact(store, automatic=True)
+        assert b"old" in store.nodes
+        now += 1
+        assert log.compact(store, automatic=True)
+        assert b"old" not in store.nodes and not store.index.docs
+        assert log.rewrite
+        await log.rewrite
+        assert path.read_bytes() == MAGIC
+        assert log.rewrites == log.rewrite_failures == 1
+        assert log.rewrite_status == "ok"
+    finally:
+        await log.close()
+
+
+async def test_disabled_or_failed_journal_skips_automatic_rewrite(tmp_path: Path) -> None:
+    for threshold in (0, 1):
+        store = Store()
+        log = Journal(tmp_path / f"log{threshold}", "always", auto_rewrite_min_bytes=threshold)
+        await log.start(store)
+        try:
+            store.put(b"x", Value(b"v"))
+            log.submit(store.take_changes())
+            assert await log.barrier()
+            log.failed = bool(threshold)
+            assert not log.compact(store, automatic=True)
+            assert log.rewrite is None
+        finally:
+            await log.close()
