@@ -48,6 +48,19 @@ with Redis(host="127.0.0.1", port=6379, protocol=2) as client:
     print(client.execute_command("FT.SEARCH", "python", "WITHSCORES"))
 ```
 
+## Ghi có điều kiện và quản lý hạn dùng
+
+Ví dụ giữ dữ liệu đệm trong 60 giây. Lệnh thứ hai chỉ thay giá trị khi khóa còn sống, trả về chuỗi cũ và giữ hạn ban đầu. Lệnh thứ ba chỉ kéo dài hạn. Xem [cú pháp và điều kiện](contracts/resp2-protocol.md#ghi-có-điều-kiện).
+
+```bash
+redis-cli -2 SET cache:page v1 NX EX 60
+redis-cli -2 SET cache:page v2 XX GET KEEPTTL
+redis-cli -2 EXPIRE cache:page 120 GT
+redis-cli -2 PEXPIRETIME cache:page
+redis-cli -2 PERSIST cache:page
+redis-cli -2 DEL cache:page
+```
+
 ## Bảng theo dõi và bản sao
 
 ```bash

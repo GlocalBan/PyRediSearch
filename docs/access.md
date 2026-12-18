@@ -18,7 +18,7 @@ Lệnh đầu tạo thư mục mới với quyền 0700. Mỗi tài khoản có 
 
 | Tài khoản | Phạm vi |
 |---|---|
-| `default` | Đọc mọi khóa, TTL, DBSIZE, INFO, FT.SEARCH, FT.SUGGEST, PING, ECHO và khởi tạo client. Dùng pipeline với `transaction=False`. |
+| `default` | Đọc mọi khóa, TTL, PTTL, EXPIRETIME, PEXPIRETIME, DBSIZE, INFO, FT.SEARCH, FT.SUGGEST, PING, ECHO và khởi tạo client. Dùng pipeline với `transaction=False`. |
 | `writer` | Thêm lệnh ghi, WATCH, MULTI, EXEC, DISCARD, UNWATCH và Pub/Sub. |
 | `admin` | Thêm CONFIG GET, BGREWRITEAOF và REPLICAOF theo các điều kiện của node. |
 | `replica` | Chỉ dùng ở cổng đồng bộ riêng, có thể nhận toàn bộ dữ liệu. Không dùng cho ứng dụng. |

@@ -26,6 +26,8 @@ ARITY = "ERR wrong number of arguments"
 SYNTAX = "ERR syntax error"
 
 # Counts exclude the command name. Key lengths are checked before any mutation.
+EXPIRE_UNITS = {b"EXPIRE": b"EX", b"PEXPIRE": b"PX", b"EXPIREAT": b"EXAT", b"PEXPIREAT": b"PXAT"}
+TTL_READS = {b"TTL", b"PTTL", b"EXPIRETIME", b"PEXPIRETIME"}
 ARITIES = {
     b"AUTH": (1, 2),
     b"REPLICAOF": (2, 2),
@@ -43,10 +45,9 @@ ARITIES = {
     b"GET": (1, 1),
     b"DEL": (1, 255),
     b"EXISTS": (1, 255),
-    b"EXPIRE": (2, 2),
-    b"PEXPIRE": (2, 2),
-    b"TTL": (1, 1),
-    b"PTTL": (1, 1),
+    **dict.fromkeys(EXPIRE_UNITS, (2, 3)),
+    **dict.fromkeys(TTL_READS, (1, 1)),
+    b"PERSIST": (1, 1),
     b"DBSIZE": (0, 0),
     b"BGREWRITEAOF": (0, 0),
     b"INFO": (0, 1),
@@ -59,7 +60,7 @@ ARITIES = {
     b"SUBSCRIBE": (1, 255),
     b"UNSUBSCRIBE": (0, 255),
 }
-WRITES = {b"FT.ADD", b"FT.DEL", b"SET", b"EXPIRE", b"PEXPIRE", b"DEL"}
+WRITES = {b"FT.ADD", b"FT.DEL", b"SET", b"PERSIST", b"DEL", *EXPIRE_UNITS}
 
 
 READ_COMMANDS = {
@@ -72,10 +73,9 @@ READ_COMMANDS = {
     b"GET",
     b"INFO",
     b"PING",
-    b"PTTL",
     b"QUIT",
     b"SELECT",
-    b"TTL",
+    *TTL_READS,
 }
 WRITER_COMMANDS = (
     READ_COMMANDS
@@ -93,7 +93,7 @@ WRITER_COMMANDS = (
 )
 PERMITTED = {b"default": READ_COMMANDS, b"writer": WRITER_COMMANDS, b"admin": set(ARITIES)}
 
-KEY_COMMANDS = WRITES | {b"WATCH", b"GET", b"EXISTS", b"TTL", b"PTTL"}
+KEY_COMMANDS = WRITES | {b"WATCH", b"GET", b"EXISTS", *TTL_READS}
 
 
 def number(raw: bytes) -> int:
@@ -156,7 +156,7 @@ class Database:
         result = amount * (1000 if unit in (b"EX", b"EXAT") else 1)
         if unit in (b"EX", b"PX"):
             result += self.store.clock()
-        if result >= 1 << 63:
+        if not -(1 << 63) <= result < 1 << 63:
             raise CommandError("ERR invalid expire time")
         return result
 
@@ -197,6 +197,27 @@ class Database:
         else:
             self.store.put(key, Value(data, until=until))
         return bulk(old.data if old else None) if get else OK
+
+    def expire(self, cmd: bytes, args: Request) -> bytes:
+        key = args[0]
+        until = self.deadline(args[1], EXPIRE_UNITS[cmd])
+        if len(args) == 3:
+            option = args[2].upper()
+            if option not in (b"NX", b"XX", b"GT", b"LT"):
+                raise CommandError(SYNTAX)
+            current = self.store.get(key)
+            if current is None:
+                return integer(0)
+            old = current.until
+            # A persistent key has an infinite deadline for GT and LT.
+            if (
+                (option == b"NX" and old)
+                or (option == b"XX" and not old)
+                or (option == b"GT" and (not old or until <= old))
+                or (option == b"LT" and old and until >= old)
+            ):
+                return integer(0)
+        return integer(int(self.store.expire(key, until)))
 
     def info(self) -> bytes:
         s = self.store
@@ -433,13 +454,14 @@ class Database:
                 return integer(sum(s.delete(key) for key in args))
             case b"EXISTS":
                 return integer(sum(s.get(key) is not None for key in args))
-            case b"EXPIRE" | b"PEXPIRE":
-                until = self.deadline(args[1], b"EX" if cmd == b"EXPIRE" else b"PX")
-                return integer(int(s.expire(args[0], until)))
-            case b"TTL" | b"PTTL":
+            case _ if cmd in EXPIRE_UNITS:
+                return self.expire(cmd, args)
+            case b"PERSIST":
+                return integer(int(s.expire(args[0], None)))
+            case _ if cmd in TTL_READS:
                 value = s.get(args[0])
                 if not value or not value.until:
                     return integer(-1 if value else -2)
-                ms = max(0, value.until - s.clock())
-                return integer(ms if cmd == b"PTTL" else (ms + 500) // 1000)
+                ms = value.until if cmd.endswith(b"TIME") else max(0, value.until - s.clock())
+                return integer(ms if cmd.startswith(b"P") else (ms + 500) // 1000)
         return error(SYNTAX)

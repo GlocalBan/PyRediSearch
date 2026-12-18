@@ -131,18 +131,22 @@ class Store:
         self._remove(self.nodes[key], track=True)
         return True
 
-    def expire(self, key: bytes, until: int) -> bool:
+    def expire(self, key: bytes, until: int | None) -> bool:
+        """Set an absolute deadline, or remove the timer when given None."""
         value = self.get(key)
-        if value is None:
+        if value is None or (until is None and not value.until):
             return False
-        if until <= self.clock():
+        if until is not None and until <= self.clock():
             self._remove(self.nodes[key], track=True)
             return True
         node = self.nodes[key]
         if value.until:
             self.timed -= 1
-        node.value = replace(value, until=until)
-        self._timer(node)
+        node.value = replace(value, until=until or 0)
+        if until is None:
+            self._trim()
+        else:
+            self._timer(node)
         self.invalidate(key)
         self.changes[key] = node.value
         return True

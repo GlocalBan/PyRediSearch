@@ -119,3 +119,70 @@ async def test_concurrent_set_nx_has_one_winner_and_one_replication_frame() -> N
             assert server.db.replication.offset == 2
     finally:
         await server.close()
+
+
+def test_expiry_options_compare_absolute_deadlines_without_side_effects() -> None:
+    now = 1_700_000_000_000
+    db = Database(Store(clock=lambda: now))
+    user, watcher = Session(), Session()
+
+    def call(*parts: bytes) -> bytes:
+        return db.execute(user, parts)
+
+    assert call(b"SET", b"k", b"v") == OK
+    assert call(b"EXPIRETIME", b"k") == b":-1\r\n"
+    assert call(b"PEXPIRETIME", b"absent") == b":-2\r\n"
+    assert call(b"EXPIRE", b"k", b"20", b"GT") == b":0\r\n"
+    assert call(b"PEXPIRE", b"k", b"50", b"XX") == b":0\r\n"
+    assert call(b"PEXPIRE", b"k", b"1500", b"lt") == b":1\r\n"
+    assert call(b"EXPIRETIME", b"k") == b":1700000002\r\n"
+    assert call(b"PEXPIRETIME", b"k") == b":1700000001500\r\n"
+    assert db.execute(watcher, (b"WATCH", b"k")) == OK
+    db.store.take_changes()
+    now += 500
+    for cond in (b"NX", b"GT", b"LT"):
+        assert call(b"EXPIRE", b"k", b"1", cond) == b":0\r\n"
+    assert call(b"EXPIRE", b"k", b"-1", b"GT") == b":0\r\n"
+    assert call(b"EXPIRE", b"k", b"1", b"unknown").startswith(b"-ERR")
+    assert call(b"EXPIRE", b"absent", b"1", b"bad").startswith(b"-ERR")
+    assert call(b"EXPIREAT", b"k", b"9223372036854776").startswith(b"-ERR")
+    assert not watcher.dirty and not db.store.take_changes()
+    assert call(b"EXPIREAT", b"k", b"1700000002", b"GT") == b":1\r\n"
+    assert watcher.dirty and call(b"PTTL", b"k") == b":1500\r\n"
+    assert call(b"PEXPIREAT", b"k", b"1700000000500", b"LT") == b":1\r\n"
+    assert db.store.take_changes() == ((b"k", None),)
+    assert call(b"PEXPIRETIME", b"k") == b":-2\r\n"
+    assert call(b"PERSIST", b"k") == b":0\r\n"
+
+
+async def test_persist_clears_old_timers_and_survives_replay(tmp_path: Path) -> None:
+    now = 1_700_000_000_000
+
+    def clock() -> int:
+        return now
+
+    path = tmp_path / "data.aof"
+    for stage in range(2):
+        log = Journal(path, "always")
+        server = Server(Database(Store(clock=clock), log))
+        port = await server.start()
+        try:
+            async with Redis(host="127.0.0.1", port=port, protocol=2) as client:
+                call: Callable[..., Awaitable[object]] = client.execute_command
+                if not stage:
+                    await call("FT.ADD", "doc", "Hà Nội")
+                    assert await client.expire("doc", 1, nx=True)
+                    assert await client.pexpire("doc", 2500, gt=True)
+                    assert await client.pexpireat("doc", now + 100, xx=True)
+                    assert await call("PEXPIRETIME", "doc") == now + 100
+                    assert await client.persist("doc")
+                    assert not server.db.store.timed and not server.db.store.timers
+                    end = log.end
+                    assert not await client.persist("doc")
+                    assert log.end == end
+                    now += 5000
+                assert await client.ttl("doc") == -1
+                assert await call("PEXPIRETIME", "doc") == -1
+                assert await call("FT.SEARCH", "ha noi", "NOACCENTS") == [1, b"doc"]
+        finally:
+            await server.close()

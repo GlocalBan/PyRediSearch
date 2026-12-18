@@ -57,6 +57,9 @@ jobs:
           test "$(redis-cli -2 --raw SET ci:guard ignored NX GET)" = first
           test "$(redis-cli -2 --raw SET ci:guard second XX GET KEEPTTL)" = first
           test "$(redis-cli -2 --raw TTL ci:guard)" -gt 0
+          test "$(redis-cli -2 --raw EXPIRE ci:guard 120 GT)" = 1
+          test "$(redis-cli -2 --raw PERSIST ci:guard)" = 1
+          test "$(redis-cli -2 --raw PEXPIRETIME ci:guard)" = -1
           test "$(redis-cli -2 --raw DEL ci:guard)" = 1
           test "$(redis-cli -2 --raw FT.ADD ci:doc 'Điện toán')" = OK
           test "$(redis-cli -2 --raw FT.SEARCH 'dien toan')" = 0

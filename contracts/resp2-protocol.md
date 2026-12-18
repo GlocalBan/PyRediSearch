@@ -28,7 +28,10 @@ Chấp nhận dòng CRLF rỗng giữa các frame để nhận ECHO cuối của
 | `SET key value [NX hoặc XX] [GET] [EX s, PX ms, EXAT s, PXAT ms hoặc KEEPTTL]` | `+OK` nếu ghi, null bulk nếu không đạt điều kiện. Với GET trả về giá trị chuỗi trước lệnh |
 | `GET key` | bulk, `$-1` khi vắng, `-WRONGTYPE` cho document |
 | `DEL key [key …]`, `EXISTS key [key …]` | số nguyên. DEL chỉ đếm một lần mỗi key thực sự xóa |
-| `EXPIRE key s`, `PEXPIRE key ms` | 0 khi vắng, 1 khi đặt hoặc xóa ngay với thời gian không dương |
+| `EXPIRE key s [điều kiện]`, `PEXPIRE key ms [điều kiện]` | Đặt thời lượng theo giây hoặc mili giây |
+| `EXPIREAT key s [điều kiện]`, `PEXPIREAT key ms [điều kiện]` | Đặt mốc Unix theo giây hoặc mili giây |
+| `PERSIST key` | 1 nếu đã bỏ hạn dùng, 0 khi khóa vắng hoặc đã không có hạn |
+| `EXPIRETIME key`, `PEXPIRETIME key` | -2 khi vắng, -1 khi không hẹn giờ, còn lại trả mốc Unix theo giây làm tròn gần nhất hoặc mili giây |
 | `TTL key`, `PTTL key` | -2 khi vắng, -1 khi không hẹn giờ, còn lại trả giây làm tròn gần nhất hoặc ms |
 | `DBSIZE`, `INFO [section]` | số key sống, bulk text CRLF. INFO trả toàn bộ nhóm chỉ số |
 | `SELECT 0`, `CLIENT SETINFO field value` | `+OK` cho khởi tạo client RESP2 |
@@ -49,6 +52,12 @@ Các tùy chọn [SET](https://redis.io/docs/latest/commands/set/) không phân 
 - `GET` trả về chuỗi cũ kể cả khi không ghi, hoặc null bulk khi khóa vắng. Nếu giá trị cũ là tài liệu, trả WRONGTYPE và giữ nguyên chỉ mục. Không dùng GET thì SET có thể thay tài liệu bằng chuỗi.
 - `EX` và `PX` tính từ thời điểm thực thi theo giây và mili giây. `EXAT` và `PXAT` là mốc Unix theo cùng đơn vị. Khi đạt điều kiện với mốc đã qua, xóa giá trị cũ. `KEEPTTL` giữ nguyên hạn tuyệt đối của khóa cũ. Không đặt tùy chọn thời hạn thì khóa mới không hết hạn.
 - Trong MULTI, kiểm tra điều kiện tại EXEC. AOF và bản sao chỉ nhận hiệu ứng cuối, không đánh giá lại điều kiện hay cộng thêm thời gian khi phục hồi.
+
+## Thay đổi hạn dùng
+
+Bốn lệnh [đặt hạn](https://redis.io/docs/latest/commands/expire/) nhận tối đa một điều kiện. `NX` cần khóa đang tồn tại và chưa có hạn, `XX` cần khóa đang có hạn. `GT` chỉ cho phép dời hạn muộn hơn, `LT` chỉ cho phép dời hạn sớm hơn. Khi so sánh, khóa chưa có hạn được xem là sống vô thời hạn. Hai mốc bằng nhau không thỏa GT hoặc LT.
+
+Trả 0 khi khóa không tồn tại hoặc không thỏa điều kiện, trả 1 khi đã đặt hạn hoặc xóa khóa vì hạn mới đã đến. `PERSIST` bỏ hạn, giữ nguyên giá trị và chỉ mục. Lệnh không đổi hạn do điều kiện không thỏa không sinh hiệu ứng AOF và không làm bẩn WATCH. Các lệnh này áp dụng cho cả chuỗi lẫn tài liệu.
 
 ## Xác thực
 

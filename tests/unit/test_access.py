@@ -76,6 +76,8 @@ def test_permissions_cover_every_command_and_fail_closed(tmp_path: Path) -> None
         b"DBSIZE",
         b"ECHO",
         b"EXISTS",
+        b"EXPIRETIME",
+        b"PEXPIRETIME",
         b"FT.SEARCH",
         b"FT.SUGGEST",
         b"GET",
