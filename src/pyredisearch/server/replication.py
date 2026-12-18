@@ -14,7 +14,15 @@ from pyredisearch.persistence.codec import encode
 from pyredisearch.persistence.journal import Ticket
 from pyredisearch.protocol.resp import Request, error
 from pyredisearch.protocol.resp import encode as request
-from pyredisearch.protocol.sync import END, HELLO, OFFSET, manifest, read_manifest, read_record
+from pyredisearch.protocol.sync import (
+    END,
+    HELLO,
+    OFFSET,
+    manifest,
+    read_manifest,
+    read_record,
+    read_snapshot,
+)
 from pyredisearch.storage.store import CommandError, Effects, Store
 
 if TYPE_CHECKING:
@@ -189,52 +197,54 @@ class Replication:
                 logging.warning("Replication link down (%s), reconnecting", exc)
             await asyncio.sleep(0.5)
 
+    @staticmethod
+    def _apply(store: Store, effects: Effects) -> None:
+        store.apply(effects)
+        if store.used > store.budget:
+            store.expire_due()
+            if store.used > store.budget:
+                raise ValueError("insufficient replica memory")
+
     async def _receive(self, reader: asyncio.StreamReader) -> None:
         partial, history, target, count = await read_manifest(reader)
         if partial:
             if not self.history or history != self.history or self.offset + count != target:
                 raise ValueError("replication cursor mismatch")
-            staging = self.db.store  # Reads remain disabled until the whole gap is closed.
         else:
             staging = Store(self.db.store.budget, clock=self.db.store.clock)
-        records = 0
+            async for record in read_snapshot(reader, target, count, staging.budget):
+                self._apply(staging, record)
+                del record
+            staging.expire_due()
+            staging.invalidate = self.db.sessions.invalidate
+            self.db.store = staging
+            self.history, self.offset = history, target
+            self.syncs += 1
+            self.online = True
+
+        # Only deltas and heartbeats remain. Keep reads locked during catch-up.
         while True:
             seq, effects = await read_record(reader)
             if effects is None:
-                if count or seq != (self.offset if self.online else target):
+                if seq != self.offset or (not self.online and seq != target):
                     raise ValueError("unexpected replication marker")
                 if not self.online:
-                    staging.expire_due()
-                    if partial:
-                        self.partials += 1
-                    else:
-                        staging.invalidate = self.db.sessions.invalidate
-                        self.db.store = staging
-                        self.history, self.offset = history, target
-                        self.syncs += 1
+                    self.db.store.expire_due()
+                    self.partials += 1
                     self.online = True
                 continue
-            if not self.online and not count:
+            if not self.online and self.offset >= target:
                 raise ValueError("missing replication marker")
-            delta = partial or self.online
-            if seq != (self.offset if delta else records) + 1:
+            if seq != self.offset + 1:
                 raise ValueError("replication sequence mismatch")
             try:
-                staging.apply(effects)
-                if staging.used > staging.budget:
-                    staging.expire_due()
-                    if staging.used > staging.budget:
-                        raise ValueError("insufficient replica memory")
+                self._apply(self.db.store, effects)
             except ValueError:
-                if delta:
-                    # apply() may already have modified this store. Require a clean snapshot.
-                    self.history, self.offset = b"", 0
+                # An over-budget change may already be in memory. Require a clean snapshot.
+                self.history, self.offset = b"", 0
                 raise
-            if delta:
-                self.offset = seq
-                self.deltas += 1
-            if not self.online:
-                count -= 1
-            records += 1
-            if records % 128 == 0:
+            del effects
+            self.offset = seq
+            self.deltas += 1
+            if self.deltas % 128 == 0:
                 await asyncio.sleep(0)

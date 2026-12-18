@@ -64,4 +64,6 @@ def decode(payload: bytes, crc: int) -> Effects:
         value = Value(payload[pos : pos + length], kind == 2, deadline) if kind else None
         effects.append((key, value))
         pos += length
+    if len(effects) > 1 and len(dict(effects)) != len(effects):
+        raise CorruptLog("duplicate key in effect frame")
     return tuple(effects)

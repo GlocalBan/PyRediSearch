@@ -8,7 +8,7 @@ Tệp riêng của PyRediSearch trên Linux/POSIX, chỉ một writer. Header t�
 | Một hiệu ứng | `!BIIQ` + key + body | opcode, số byte key, số byte body, hạn Unix ms. 0 nghĩa là không TTL |
 | Opcode | 0, 1, 2 | xóa, chuỗi nhị phân, tài liệu UTF-8. Với xóa, body rỗng và hạn bằng 0 |
 
-Đọc hiệu ứng đến đúng N byte. Mỗi key xuất hiện tối đa một lần cho trạng thái cuối của một lệnh. Nếu thay thế đuổi LRU, frame chứa tombstone của nạn nhân. TTL tự hết được xác định bởi thời gian tuyệt đối. Cache thứ tự đọc không lưu bền. Khôi phục xây lại index từ tài liệu, bỏ key đã hết hạn và từ chối khởi động nếu ngân sách hiện tại không đủ. Không tính lại nạn nhân LRU khi replay.
+Đọc hiệu ứng đến đúng N byte. Mỗi key xuất hiện tối đa một lần trong cùng frame, kể cả EXEC. Các frame kế tiếp có thể sửa cùng key. Trước khi sửa bất kỳ key nào, kiểm tra toàn bộ cấu trúc, tính duy nhất của key và phân tích tất cả tài liệu theo cùng quy tắc với FT.ADD, kể cả tài liệu vừa hết hạn. Frame sai các quy tắc này bị từ chối dù CRC đúng. Giữ nguyên tệp và trạng thái trước frame bị lỗi. Nếu thay thế đuổi LRU, frame chứa tombstone của nạn nhân. TTL tự hết được xác định bởi thời gian tuyệt đối. Cache thứ tự đọc không lưu bền. Khôi phục xây lại index từ tài liệu, bỏ key đã hết hạn và từ chối khởi động nếu ngân sách hiện tại không đủ. Không tính lại nạn nhân LRU khi replay.
 
 ## Xác nhận
 

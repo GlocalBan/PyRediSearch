@@ -189,3 +189,45 @@ async def test_write_error_latches(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert not await log.barrier()
     assert log.failed
     await log.close()
+
+
+@pytest.mark.parametrize(
+    "last",
+    [
+        (b"k", None),
+        (b"doc", Value(b"\xff", doc=True)),
+        (b"doc", Value(b"\xff", doc=True, until=1)),
+        (b"doc", Value(b"-", doc=True)),
+        (b"doc", Value(b"x" * 65, doc=True)),
+    ],
+)
+def test_bad_effect_never_applies_a_transaction_prefix(
+    tmp_path: Path, last: tuple[bytes, Value | None]
+) -> None:
+    original = Value(b"original", doc=True, until=100)
+    valid = encode(((b"k", original),))
+    invalid = encode(((b"k", Value(b"replacement")), (b"other", Value(b"x")), last))
+    path = tmp_path / "log"
+    image = MAGIC + valid + invalid
+    path.write_bytes(image)
+    store = Store(clock=lambda: 10)
+    with path.open("r+b") as stream, pytest.raises(CorruptLog):
+        replay(stream, store)
+    assert path.read_bytes() == image
+    assert list(store.items()) == [(b"k", original)]
+    assert store.index.search(b"original")[0] == 1
+    assert store.timed == 1 and store.timers == [(100, b"k")]
+
+
+def test_successive_frames_can_update_the_same_key(tmp_path: Path) -> None:
+    path = tmp_path / "log"
+    path.write_bytes(
+        MAGIC
+        + encode(((b"k", Value(b"one", doc=True)), (b"b", Value(b"two", doc=True))))
+        + encode(((b"k", Value(b"three", doc=True)), (b"b", None)))
+    )
+    store = Store()
+    with path.open("rb") as stream:
+        replay(stream, store, repair=False)
+    assert list(store.items()) == [(b"k", Value(b"three", doc=True))]
+    assert set(store.index.postings) == {"three"}

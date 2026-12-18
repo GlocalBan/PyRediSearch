@@ -3,8 +3,10 @@
 import asyncio
 import struct
 import zlib
+from collections.abc import AsyncIterator
 
-from pyredisearch.persistence.codec import HEADER, decode, unpack_header
+from pyredisearch.persistence.codec import HEADER, OP, decode, unpack_header
+from pyredisearch.protocol.resp import MAX_BULK
 from pyredisearch.storage.store import Effects
 
 HELLO = b"+PYRSYNC1\r\n"
@@ -32,12 +34,39 @@ async def read_manifest(reader: asyncio.StreamReader) -> tuple[bool, bytes, int,
     return bool(mode), history, target, count
 
 
-async def read_record(reader: asyncio.StreamReader) -> tuple[int, Effects | None]:
+async def read_record(
+    reader: asyncio.StreamReader, *, snapshot: bool = False
+) -> tuple[int, Effects | None]:
     async with asyncio.timeout(6):
         (seq,) = OFFSET.unpack(await reader.readexactly(OFFSET.size))
         raw = await reader.readexactly(HEADER.size)
         if raw == END:
             return seq, None
         length, crc = unpack_header(raw)
+        if snapshot and length > OP.size + 1024 + MAX_BULK:
+            raise ValueError("oversized snapshot record")
         data = await reader.readexactly(length)
     return seq, decode(data, crc)
+
+
+async def read_snapshot(
+    reader: asyncio.StreamReader, target: int, count: int, budget: int
+) -> AsyncIterator[Effects]:
+    """A full image has exactly one live value per key, even if its TTL has since elapsed."""
+    seen: set[bytes] = set()
+    for number in range(1, count + 1):
+        seq, effects = await read_record(reader, snapshot=True)
+        if seq != number or not effects or len(effects) != 1:
+            raise ValueError("invalid snapshot record")
+        key, value = effects[0]
+        if value is None or key in seen:
+            raise ValueError("invalid snapshot key")
+        budget -= HEADER.size + OP.size + len(key) + len(value.data)
+        if budget < 0:
+            raise ValueError("snapshot exceeds maxmemory")
+        seen.add(key)
+        yield effects
+        if number % 128 == 0:
+            await asyncio.sleep(0)
+    if await read_record(reader, snapshot=True) != (target, None):
+        raise ValueError("invalid snapshot marker")

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import BinaryIO
 
 from pyredisearch.persistence.codec import HEADER, MAGIC, CorruptLog, decode, encode, unpack_header
+from pyredisearch.search.query import SearchError
 from pyredisearch.storage.store import Store, Value
 
 type Snapshot = tuple[tuple[bytes, Value], ...]
@@ -60,7 +61,10 @@ def replay(stream: BinaryIO, store: Store, *, repair: bool = True) -> int:
         payload = stream.read(n)
         if len(payload) != n:
             break
-        store.apply(decode(payload, crc))
+        try:
+            store.apply(decode(payload, crc))
+        except SearchError as exc:
+            raise CorruptLog(f"invalid document at byte {start}") from exc
     store.expire_due()
     if store.used > store.budget:
         raise ValueError("recovered data exceed maxmemory")

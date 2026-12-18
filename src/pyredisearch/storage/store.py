@@ -2,6 +2,7 @@
 
 import heapq
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, replace
 
@@ -141,6 +142,9 @@ class Store:
 
     def put(self, key: bytes, value: Value, *, replay: bool = False) -> None:
         terms = analyze(value.data) if value.doc else None
+        self._put(key, value, terms, replay=replay)
+
+    def _put(self, key: bytes, value: Value, terms: Counter[str] | None, *, replay: bool) -> None:
         cost = 128 + len(key) + len(value.data)
         if terms:
             cost += sum(96 + 16 * len(word) for word in terms)
@@ -165,12 +169,16 @@ class Store:
         self.invalidate(key)
 
     def apply(self, effects: Effects) -> None:
+        # Analyze before changing any key, including documents that expired in transit.
+        docs = {
+            key: analyze(value.data) for key, value in effects if value is not None and value.doc
+        }
         for key, value in effects:
             if value is None or (value.until and value.until <= self.clock()):
                 if (old := self.nodes.get(key)) is not None:
                     self._remove(old, track=False)
             else:
-                self.put(key, value, replay=True)
+                self._put(key, value, docs.get(key), replay=True)
 
     def take_changes(self) -> Effects:
         result = tuple(self.changes.items())

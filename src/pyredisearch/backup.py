@@ -12,7 +12,7 @@ from typing import BinaryIO
 from pyredisearch.persistence.codec import MAGIC, encode
 from pyredisearch.persistence.disk import replay, sync, sync_directory
 from pyredisearch.protocol.resp import encode as request
-from pyredisearch.protocol.sync import OFFSET, read_manifest, read_record
+from pyredisearch.protocol.sync import OFFSET, read_manifest, read_snapshot
 from pyredisearch.storage.store import Store
 
 
@@ -27,22 +27,13 @@ async def download(stream: BinaryIO, port: int, budget: int) -> tuple[int, str]:
             raise ValueError("expected a full snapshot")
         digest = hashlib.sha256(MAGIC)
         pending = bytearray(MAGIC)
-        size = 0
-        for number in range(1, count + 1):
-            seq, effects = await read_record(reader)
-            if seq != number or not effects or len(effects) != 1 or effects[0][1] is None:
-                raise ValueError("invalid snapshot record")
+        async for effects in read_snapshot(reader, target, count, budget):
             frame = encode(effects)
-            size += len(frame)
-            if size > budget:
-                raise ValueError("snapshot exceeds maxmemory")
             digest.update(frame)
             pending.extend(frame)
             if len(pending) >= 1 << 20:
                 await asyncio.to_thread(stream.write, bytes(pending))
                 pending.clear()
-        if await read_record(reader) != (target, None):
-            raise ValueError("invalid snapshot marker")
         if pending:
             await asyncio.to_thread(stream.write, bytes(pending))
         return target, digest.hexdigest()

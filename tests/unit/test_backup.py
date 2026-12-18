@@ -72,6 +72,13 @@ def test_create_and_check_report_the_same_digest(
     "raw",
     [
         manifest(True, HISTORY, 0, 0),
+        manifest(False, HISTORY, 2, 2)
+        + OFFSET.pack(1)
+        + IMAGE[len(MAGIC) :]
+        + OFFSET.pack(2)
+        + IMAGE[len(MAGIC) :]
+        + OFFSET.pack(2)
+        + END,
         manifest(False, HISTORY, 1, 1) + OFFSET.pack(1) + END,
         manifest(False, HISTORY, 1, 1) + OFFSET.pack(1) + encode(((b"k", None),)),
         manifest(False, HISTORY, 1, 1) + OFFSET.pack(2) + IMAGE[len(MAGIC) :],
