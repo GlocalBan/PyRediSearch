@@ -79,6 +79,8 @@ uv run python -m benchmarks.run --quick --runs 1
 uv run python -m benchmarks.run --runs 3
 uv run python -m benchmarks.mixed --runs 3
 uv run python -m benchmarks.memory
+uv run python -m benchmarks.relevance
+uv run python -m benchmarks.soak --seconds 10 --interval 3
 ```
 
 Benchmark dựng server riêng trên cổng tạm và kiểm nội dung phản hồi. `benchmarks.mixed` đo độ trễ GET khi tìm kiếm và thu gọn AOF, có thể thêm `--quick --runs 1` để chạy nhanh. Chaos test chỉ gửi SIGKILL đến tiến trình con do chính test tạo. Bộ test không cần Redis server cài sẵn. Xem [dữ liệu KV và tìm kiếm](docs/benchmark-final.json) và [kết quả tải hỗn hợp](docs/benchmark-mixed.csv).

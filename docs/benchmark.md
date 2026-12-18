@@ -26,7 +26,7 @@ Mỗi truy vấn dùng một client redis-py, 10 lần làm nóng, 120 mẫu có
 | `topic7 AND dữ NOT mạng OR topic8` | 500 | 3,59 ms | 5,58 ms | 8,93 ms |
 | `python` | 50.000 | 10,62 ms | 18,67 ms | 28,07 ms |
 
-Cả ba p95 thấp hơn 25 ms trong điều kiện trên. Chưa có bằng chứng cho truy vấn đồng thời với ghi nặng, tài liệu dài khác biệt hoặc nhiều toán tử phủ định. Phép đo này kiểm tra tốc độ. Cần corpus có nhãn liên quan để đánh giá chất lượng bằng nDCG@10 và Recall@10.
+Cả ba p95 thấp hơn 25 ms trong điều kiện trên. Chưa có bằng chứng cho truy vấn đồng thời với ghi nặng, tài liệu dài khác biệt hoặc nhiều toán tử phủ định. Phép đo này kiểm tra tốc độ. Xem [đánh giá chất lượng bằng nDCG@10 và Recall@10](relevance.md) trên bộ truy vấn tiếng Việt có nhãn.
 
 ### Đo lại sau khi giảm sao chép tập ID
 
