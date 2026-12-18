@@ -50,6 +50,23 @@ Có nhiễu giữa các lần chạy. Lần đầu và hai lần sau có số l�
 - Bốn chu kỳ tạo rồi xóa 2.500 tài liệu đều trả key, từ, nhánh trie và byte logic về 0. `tracemalloc` ghi chênh lệch còn sống 1.847 byte ở cuối so với sau vòng đầu. Phép thử ngắn chưa chứng minh hoàn toàn không rò bộ nhớ. [Kết quả](memory.txt).
 - Docker Compose 2.26.1 chấp nhận cấu hình cục bộ. Trên GitHub Actions, job `container` của commit `7157ae3` chạy `docker compose up -d --build --wait`, nhận trạng thái Healthy qua PING và kiểm tra UID 10001 trong container. Trường `.Size` của `docker image inspect` trên runner `ubuntu-latest` là 43.136.664 byte, dưới ngưỡng 150.000.000 byte. Con số này phụ thuộc bản image nền và cách Docker lưu các lớp trên runner. Dùng lệnh trong README để đo lại trên máy đích.
 
-## 5. Cách diễn giải số đo
+## 5. Độ trễ GET khi tìm kiếm và thu gọn AOF
+
+Trên 20.000 tài liệu, khi một kết nối gửi liên tiếp 16 truy vấn khớp toàn bộ tập dữ liệu, p99 của GET ở kết nối khác giảm từ 68,04 xuống 12,66 ms. Máy chủ kiểm tra thời gian sau mỗi lệnh và nhường event loop nếu lượt xử lý đã dùng 2 ms. Một lệnh đơn hoặc một EXEC có thể vượt mốc này.
+
+![So sánh p99 GET với hai tải tìm kiếm rộng](get-p99.svg)
+
+| Tải đồng thời | p99 GET trước (ms) | p99 GET sau (ms) | p50 lô tìm kiếm trước (ms) | p50 lô tìm kiếm sau (ms) |
+|---|---:|---:|---:|---:|
+| Chỉ GET | 1,55 | 1,78 | — | — |
+| Từ hiếm, 200 kết quả | 1,91 | 2,02 | 1,78 | 1,85 |
+| Từ phổ biến, 20.000 kết quả | 68,04 | 12,66 | 54,54 | 55,87 |
+| Từ phổ biến và BGREWRITEAOF | 52,45 | 12,62 | 54,02 | 56,81 |
+
+Chạy `uv run python -m benchmarks.mixed --runs 3`. Mỗi lượt tạo một server TCP riêng với `everysec`, nạp xen kẽ tài liệu 8 và 64 token, làm nóng rồi chạy bốn ca. Kết nối thứ nhất phát GET mỗi 2 ms trong 2 giây, tiếp tục gửi khi còn phản hồi chưa về. Độ trễ tính từ thời điểm dự kiến gửi đến lúc đọc đủ phản hồi. Kết nối thứ hai phát 16 lệnh FT.SEARCH mỗi 250 ms, kiểm tổng số kết quả và ID đứng đầu với LIMIT 0 1. Ca cuối gửi một BGREWRITEAOF qua kết nối thứ ba ở mốc 995 ms và kiểm tra trạng thái hoàn tất.
+
+Mỗi ô là trung vị của ba lượt. Dùng cùng chương trình đo với lõi trước thay đổi (`238c5a0`) và sau thay đổi, chạy theo thứ tự trước, sau, sau, trước, trước, sau. [Dữ liệu từng lượt](benchmark-mixed.csv) có cả p99 độ trễ phát lệnh phía client. Một lượt có p99 phát GET chậm 11,01 ms. Các ca nhẹ và thời gian hoàn thành cả lô tìm kiếm có trung vị cao hơn sau thay đổi. Mỗi lượt chỉ có tám lô tìm kiếm, vì vậy cần đo dài hơn để đánh giá các chênh lệch nhỏ. Kết quả ca cuối đo toàn bộ cửa sổ 2 giây, bao gồm cả thời gian trước và sau khi thu gọn.
+
+## 6. Cách diễn giải số đo
 
 Dashboard hiển thị thời gian thực thi lệnh trong RAM của tối đa 2.048 mẫu gần nhất. Benchmark KV đo từ lúc gửi tới khi đọc xong phản hồi. Chỉ số trong RAM loại trừ chờ đĩa, phần lớn chi phí mạng và chờ trước khi phân phối lệnh. Thao tác INFO định kỳ tự phát sinh lưu lượng. Chỉ dùng số từ phía client cho mục tiêu latency đầu cuối.

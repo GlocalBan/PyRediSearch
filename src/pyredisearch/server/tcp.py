@@ -1,6 +1,7 @@
 import asyncio
 import logging
 from contextlib import suppress
+from time import monotonic
 
 from pyredisearch.persistence.codec import encode
 from pyredisearch.protocol.resp import Parser, ProtocolError, error
@@ -9,6 +10,7 @@ from pyredisearch.server.sessions import Session
 
 MAX_CLIENTS = 512
 BATCH = 32
+BATCH_SECONDS = 0.002
 MAX_REPLY = 256 * 1024
 MISCONF = error("MISCONF journal failed, restart required")
 DIAGNOSTICS = (b"PING", b"ECHO", b"QUIT", b"INFO")
@@ -94,6 +96,7 @@ class Server:
                     break
                 parser.feed(chunk)
                 while not client.closing:
+                    deadline = monotonic() + BATCH_SECONDS
                     out = bytearray()
                     incomplete = False
                     needs_barrier = False
@@ -130,7 +133,8 @@ class Server:
                                     frame = frame or encode(changes)
                                     for feed in self.db.replication.feeds:
                                         feed.send(frame, log.tail if log else None)
-                            if client.closing or len(out) >= MAX_REPLY:
+                            # A wide search can cost more than an entire batch of cheap commands.
+                            if client.closing or len(out) >= MAX_REPLY or monotonic() >= deadline:
                                 break
                     except ProtocolError:
                         bad_frame = True

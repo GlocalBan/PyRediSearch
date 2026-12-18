@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="300" viewBox="0 0 860 300" role="img" aria-labelledby="title desc">
+  <title id="title">Độ trễ p99 của GET khi tìm kiếm rộng</title>
+  <desc id="desc">Trung vị ba lượt, đơn vị mili giây. Khi tìm kiếm, p99 giảm từ 68,04 còn 12,66. Khi tìm kiếm và thu gọn AOF, p99 giảm từ 52,45 còn 12,62.</desc>
+  <rect width="860" height="300" fill="#f7f9fc" rx="12"/>
+  <g font-family="DejaVu Sans, sans-serif" font-size="15" fill="#14273b">
+    <text x="24" y="34" font-size="21" font-weight="bold">Độ trễ p99 của GET khi tìm kiếm rộng</text>
+    <text x="24" y="60" fill="#475569">20.000 tài liệu · 500 GET/giây · Trung vị 3 lượt</text>
+    <rect x="618" y="25" width="16" height="16" fill="#526583"/>
+    <text x="642" y="39">Trước</text>
+    <rect x="730" y="25" width="16" height="16" fill="#007866"/>
+    <text x="754" y="39">Sau</text>
+    <path d="M210 83V248M360 83V248M510 83V248M660 83V248M810 83V248" stroke="#d5deea"/>
+    <g text-anchor="end">
+      <text x="192" y="129">Tìm kiếm</text>
+      <text x="192" y="205">Tìm kiếm và</text>
+      <text x="192" y="226">thu gọn AOF</text>
+    </g>
+    <path d="M210 96h510.32v22H210z M210 184h393.39v22H210z" fill="#526583"/>
+    <path d="M210 124h94.93v22H210z M210 212h94.65v22H210z" fill="#007866"/>
+    <g font-weight="bold">
+      <text x="730" y="113">68,04</text>
+      <text x="315" y="141" fill="#006956">12,66</text>
+      <text x="613" y="201">52,45</text>
+      <text x="315" y="229" fill="#006956">12,62</text>
+    </g>
+    <g text-anchor="middle" fill="#475569">
+      <text x="210" y="274">0</text><text x="360" y="274">20</text>
+      <text x="510" y="274">40</text><text x="660" y="274">60</text>
+      <text x="810" y="274">80 ms</text>
+    </g>
+  </g>
+</svg>

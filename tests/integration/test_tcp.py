@@ -1,6 +1,9 @@
 import asyncio
 
+import pytest
+
 from pyredisearch.protocol.resp import encode
+from pyredisearch.server import tcp
 from pyredisearch.server.commands import Database
 from pyredisearch.server.tcp import Server
 
@@ -15,5 +18,42 @@ async def test_order_and_protocol_error() -> None:
             assert await r.read() == b"+PONG\r\n" * 70 + b"$4\r\na\r\nb\r\n-ERR Protocol error\r\n"
         w.close()
         await w.wait_closed()
+    finally:
+        await server.close()
+
+
+async def test_busy_pipeline_yields_only_between_commands(monkeypatch: pytest.MonkeyPatch) -> None:
+    events: list[bytes] = []
+    loop = asyncio.get_running_loop()
+    now = 0.0
+
+    def changed(key: bytes) -> None:
+        nonlocal now
+        events.append(key)
+        if key == b"a":
+            now += 0.010
+            loop.call_soon(events.append, b"other")
+
+    monkeypatch.setattr(tcp, "monotonic", lambda: now)
+    server = Server(Database())
+    server.db.store.invalidate = changed
+    port = await server.start()
+    try:
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(
+            encode((b"MULTI",))
+            + encode((b"SET", b"a", b"1"))
+            + encode((b"SET", b"b", b"2"))
+            + encode((b"EXEC",))
+            + encode((b"SET", b"c", b"3"))
+            + encode((b"QUIT",))
+        )
+        async with asyncio.timeout(3):
+            assert (
+                await reader.read() == b"+OK\r\n" + b"+QUEUED\r\n" * 2 + b"*2\r\n" + b"+OK\r\n" * 4
+            )
+        writer.close()
+        await writer.wait_closed()
+        assert events == [b"a", b"b", b"other", b"c"]
     finally:
         await server.close()
