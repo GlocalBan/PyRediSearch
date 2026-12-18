@@ -20,6 +20,8 @@ Loop --> Client : +OK
 else Lỗi ghi
 Disk --> J : OSError
 J --> Loop : Đánh dấu lỗi và đánh thức
-Loop --> Client : -MISCONF rồi đóng
+Loop --> Client : -MISCONF cho từng lệnh trong lô đang đợi
+Client -> Loop : INFO
+Loop --> Client : aof_failed=1
 end
 @enduml

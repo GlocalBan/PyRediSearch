@@ -6,13 +6,19 @@ from collections.abc import Iterable
 from pathlib import Path
 
 import pytest
+from redis.asyncio import Redis
+from redis.exceptions import ResponseError
 
 from pyredisearch.persistence import journal as journal_module
 from pyredisearch.persistence.codec import HEADER, MAGIC, decode, unpack_header
+from pyredisearch.persistence.codec import encode as record
+from pyredisearch.persistence.disk import Disk, Snapshot, write_snapshot
 from pyredisearch.persistence.journal import Journal
 from pyredisearch.protocol.resp import OK, PONG, encode
 from pyredisearch.server.commands import Database
+from pyredisearch.server.replication import END, HELLO
 from pyredisearch.server.tcp import Server
+from pyredisearch.storage.store import Effects, Store, Value
 
 
 async def test_fsync_does_not_block_ping_or_leak_early_ack(
@@ -108,3 +114,130 @@ async def test_transaction_in_one_frame(tmp_path: Path) -> None:
     size, crc = unpack_header(raw[len(MAGIC) : end])
     assert len(raw) == end + size
     assert [key for key, _ in decode(raw[end:], crc)] == [b"x", b"y"]
+
+
+@pytest.mark.chaos
+@pytest.mark.parametrize("failure", ["write", "partial", "sync"])
+async def test_live_journal_failure_during_rewrite(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    path = tmp_path / "log"
+    log = Journal(path, "always")
+    server = Server(Database(journal=log))
+    port = await server.start()
+    original = path.stat().st_ino
+    loop = asyncio.get_running_loop()
+    snapshot_ready, writing = asyncio.Event(), asyncio.Event()
+    install, fail = threading.Event(), threading.Event()
+    append, submit = log.disk.append, log.submit
+
+    def snapshot(file: Path, data: Snapshot) -> None:
+        write_snapshot(file, data)
+        loop.call_soon_threadsafe(snapshot_ready.set)
+        assert install.wait(8)
+
+    def fault(frames: Iterable[bytes], durable: bool) -> None:
+        assert durable
+        if failure == "partial":
+            (frame,) = frames
+            append([frame[:-1]], False)
+        elif failure == "sync":
+            append(frames, False)  # Visible after flush, durability still unknown.
+        loop.call_soon_threadsafe(writing.set)
+        assert fail.wait(5)
+        raise OSError("injected live journal failure")
+
+    def queue_behind_transaction(effects: Effects) -> bytes:
+        frame = submit(effects)
+        fail.set()
+        return frame
+
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    replica, upstream = await asyncio.open_connection("127.0.0.1", port)
+    try:
+        async with (
+            asyncio.timeout(7),
+            Redis(host="127.0.0.1", port=port, protocol=2, socket_timeout=3) as client,
+        ):
+            assert await client.set("keep", "ok")
+            upstream.write(encode((b"PY.SYNC",)))
+            initial = HELLO + record(((b"keep", Value(b"ok")),)) + END
+            assert await replica.readexactly(len(initial)) == initial
+            monkeypatch.setattr(journal_module, "write_snapshot", snapshot)
+            writer.write(encode((b"BGREWRITEAOF",)))
+            assert (await reader.readline()).startswith(b"+Background")
+            await snapshot_ready.wait()
+            monkeypatch.setattr(log.disk, "append", fault)
+
+            async def transaction() -> None:
+                async with client.pipeline() as pipe:
+                    pipe.set("x", "one")
+                    pipe.set("y", "two")
+                    with pytest.raises(ResponseError, match="MISCONF"):
+                        await pipe.execute()
+
+            async with asyncio.TaskGroup() as group:
+                group.create_task(transaction())
+                await writing.wait()
+                monkeypatch.setattr(log, "submit", queue_behind_transaction)
+                writer.write(encode((b"GET", b"x")) + encode((b"SET", b"later", b"3")))
+                for _ in range(2):
+                    assert (await reader.readline()).startswith(b"-MISCONF ")
+            install.set()
+            assert log.rewrite
+            await log.rewrite
+            assert log.failed and log.rewrite_status == "failed"
+            assert log.pending == 0 and path.stat().st_ino == original
+            assert not (await replica.read()).strip(b"\x00")  # Heartbeats only.
+            writer.write(encode((b"PING",)))
+            assert await reader.readline() == PONG
+            assert (await client.info())["aof_failed"] == 1
+            with pytest.raises(ResponseError, match="MISCONF"):
+                await client.get("x")
+    finally:
+        fail.set()
+        install.set()
+        writer.close()
+        upstream.close()
+        await server.close()
+
+    recovered = Store()
+    disk = Disk(path)
+    disk.open(recovered)
+    disk.close()
+    expected = {b"keep": Value(b"ok")}
+    if failure == "sync":
+        expected.update({b"x": Value(b"one"), b"y": Value(b"two")})
+    else:
+        assert path.read_bytes() == MAGIC + record(((b"keep", Value(b"ok")),))
+    assert dict(recovered.items()) == expected
+
+
+async def test_failed_journal_clears_watch_and_preserves_pipeline(tmp_path: Path) -> None:
+    log = Journal(tmp_path / "log", "always")
+    server = Server(Database(journal=log))
+    port = await server.start()
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    try:
+        async with asyncio.timeout(3):
+            writer.write(encode((b"WATCH", b"k")) + encode((b"MULTI",)))
+            assert await reader.readexactly(2 * len(OK)) == OK * 2
+            assert server.db.sessions.watches
+            log.failed = True
+            writer.write(encode((b"PING",)))
+            assert await reader.readline() == PONG
+            assert not server.db.sessions.watches
+            writer.write(
+                encode((b"SET", b"k", b"v")) * 64
+                + encode((b"EXEC",))
+                + encode((b"ECHO", b"ok"))
+                + b"?"
+            )
+            assert await reader.read() == (
+                b"-MISCONF journal failed, restart required\r\n" * 65
+                + b"$2\r\nok\r\n-ERR Protocol error\r\n"
+            )
+            assert not server.db.store.get(b"k")
+    finally:
+        writer.close()
+        await server.close()

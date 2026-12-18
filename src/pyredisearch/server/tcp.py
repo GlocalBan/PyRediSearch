@@ -10,6 +10,8 @@ from pyredisearch.server.sessions import Session
 MAX_CLIENTS = 512
 BATCH = 32
 MAX_REPLY = 256 * 1024
+MISCONF = error("MISCONF journal failed, restart required")
+DIAGNOSTICS = (b"PING", b"ECHO", b"QUIT", b"INFO")
 
 
 class Server:
@@ -95,6 +97,8 @@ class Server:
                     out = bytearray()
                     incomplete = False
                     needs_barrier = False
+                    bad_frame = False
+                    requests = 0
                     try:
                         for _ in range(BATCH):
                             request = parser.pop()
@@ -106,18 +110,18 @@ class Server:
                                 await self.db.replication.stream(reader, writer)
                                 return
                             first = False
-                            if log and request[0].upper() not in (
-                                b"PING",
-                                b"ECHO",
-                                b"QUIT",
-                                b"INFO",
-                            ):
-                                needs_barrier = True
-                                while log.full and not log.failed:
+                            if log:
+                                requests += 1
+                                diagnostic = request[0].upper() in DIAGNOSTICS
+                                while not diagnostic and log.full and not log.failed:
                                     await log.barrier()
                                 if log.failed:
-                                    client.closing = True
-                                    break
+                                    self.db.sessions.disconnect(client)
+                                    if not diagnostic:
+                                        out.extend(MISCONF)
+                                        continue
+                                elif not diagnostic:
+                                    needs_barrier = True
                             out.extend(self.db.execute(client, request))
                             if self.db.store.changes:
                                 changes = self.db.store.take_changes()
@@ -129,10 +133,13 @@ class Server:
                             if client.closing or len(out) >= MAX_REPLY:
                                 break
                     except ProtocolError:
-                        out.extend(error("ERR Protocol error"))
-                        client.closing = True
+                        bad_frame = True
                     if log and needs_barrier and not await log.barrier():
-                        out = bytearray(error("MISCONF journal failed, restart required"))
+                        # Discard tentative replies without losing pipeline alignment at EXEC.
+                        out = bytearray(MISCONF * requests)
+                        self.db.sessions.disconnect(client)
+                    if bad_frame:
+                        out.extend(error("ERR Protocol error"))
                         client.closing = True
                     if out:
                         writer.write(out)

@@ -20,6 +20,8 @@ Tệp riêng của PyRediSearch trên Linux/POSIX, chỉ một writer. Header t�
 
 Worker tuần tự nhận hiệu ứng bất biến. Giới hạn cả số frame và byte chờ. Không bỏ lệnh khi đầy hàng. Lệnh đọc phụ thuộc trạng thái chưa xác nhận đợi cùng mốc ghi. Nếu I/O ghi thất bại, khóa truy cập trạng thái, báo MISCONF và yêu cầu khởi động lại từ log đã kiểm tra. Không suy ra lệnh chưa có ACK chắc chắn thất bại. Một retry có thể gặp lệnh đã được lưu.
 
+Nếu nhật ký chính lỗi trong lúc ghi ảnh chụp, hủy bước thay tệp. Không gửi phần ghi lỗi tới bản sao. Mỗi lệnh trong lô còn đợi ghi nhận một phản hồi lỗi theo [hợp đồng RESP2](resp2-protocol.md). Khi phục hồi, một frame EXEC bị cắt mất phần cuối phải bị loại toàn bộ. Frame đủ và hợp lệ có thể được áp dụng trọn vẹn dù lần đồng bộ báo lỗi.
+
 ## Replay và rewrite
 
 Khi chưa có AOF, worker tạo từng cấp thư mục từ trên xuống và gọi `fsync` trên thư mục cha sau mỗi `mkdir`, trước khi tạo cấp tiếp theo. Worker cũng đồng bộ tên thư mục sâu nhất đã tồn tại vì lần khởi động trước có thể dừng ngay sau `mkdir`. Nếu đồng bộ lỗi, dừng trước khi tạo nhật ký. Cần quyền mở các thư mục cha này để đọc. Giả định thư mục làm việc, thư mục gốc và phần đường dẫn do người vận hành chuẩn bị đã bền vững.

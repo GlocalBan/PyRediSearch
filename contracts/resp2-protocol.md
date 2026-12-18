@@ -34,6 +34,8 @@ Chấp nhận dòng CRLF rỗng giữa các frame để nhận ECHO cuối của
 
 Lỗi cú pháp hay arity dùng `-ERR`, vượt ngân sách dùng `-OOM`, lỗi journal dùng `-MISCONF`, ghi vào bản sao dùng `-READONLY`. Validation phải xong trước thay đổi có hiệu lực. Lệnh đọc hợp lệ có thể kích hoạt lazy expiry. Lỗi từng lệnh không làm hỏng khung TCP tiếp theo.
 
+Khi ghi AOF thất bại, máy chủ hủy các phản hồi chưa gửi của lô đang đợi ghi và trả một `-MISCONF` cho mỗi request hoàn chỉnh trong lô. Client vẫn đọc được phản hồi tại vị trí `EXEC`. Máy chủ hủy WATCH, giao dịch chờ và đăng ký kênh của phiên khi phát hiện lỗi. Trên cùng kết nối, các lệnh sau đó chỉ còn `PING`, `ECHO`, `INFO` và `QUIT` hoạt động. Các lệnh dữ liệu tiếp tục nhận `-MISCONF` tới khi máy chủ khởi động lại. Dùng `INFO` để xem `aof_failed`. Các chỉ số bộ nhớ có thể bao gồm thay đổi chưa ghi bền.
+
 ## Thứ tự và giao dịch
 
 Mỗi thay đổi đồng bộ trên loop bao gồm kiểm tra trạng thái, KV, LRU, index, đánh dấu WATCH và tạo hiệu ứng journal. Không có `await` giữa các bước này. EXEC kiểm tra cả hết hạn và eviction, chạy tuần tự không xen lệnh client khác và ghi hiệu ứng trong một bản ghi. WATCH phải phát hiện cả tạo rồi xóa key vắng. Lệnh không hỗ trợ hoặc sai arity khi xếp hàng làm EXEC trả EXECABORT. Lỗi lúc thực thi nằm ở đúng vị trí trong mảng, không rollback lệnh đã chạy. Giới hạn số lệnh, request và kích thước câu trả lời giao dịch. Giải phóng subscription và WATCH khi đóng socket. Pub/Sub giao tối đa một lần.
