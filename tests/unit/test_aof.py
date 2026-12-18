@@ -40,6 +40,26 @@ def test_corruption_is_fatal(tmp_path: Path, location: int) -> None:
     assert path.read_bytes() == damaged
 
 
+def test_reopen_retries_failed_directory_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "log"
+
+    def fail(file: Path) -> None:
+        raise OSError("directory sync failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("pyredisearch.persistence.disk.sync_directory", fail)
+        for _ in range(2):
+            with pytest.raises(OSError, match="directory sync failed"):
+                Disk(path).open(Store())
+            assert path.read_bytes() == MAGIC
+
+    disk = Disk(path)
+    assert disk.open(Store()) == len(MAGIC)
+    disk.close()
+
+
 async def test_idle_sync_and_client_cancellation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

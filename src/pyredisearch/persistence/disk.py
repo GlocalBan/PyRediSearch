@@ -81,7 +81,8 @@ class Disk:
                 if not self.file.seek(0, os.SEEK_END):
                     self.file.write(MAGIC)
                     sync(self.file)
-                    sync_directory(self.path)
+                # A previous writer may have stopped between replace and directory fsync.
+                sync_directory(self.path)
                 return replay(self.file, store)
             except BaseException:
                 self.file.close()

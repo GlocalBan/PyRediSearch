@@ -22,6 +22,8 @@ Worker tuần tự nhận hiệu ứng bất biến. Giới hạn cả số fram
 
 ## Replay và rewrite
 
+Mỗi lần mở AOF, worker phải đồng bộ thư mục chứa tệp trước khi máy chủ nhận kết nối, kể cả khi đã có nhật ký hợp lệ. Tiến trình trước có thể đã thay tên tệp nhưng chưa kịp đồng bộ thư mục. Nếu thao tác này thất bại, dừng khởi động và nhả khóa để lần mở tiếp theo thử lại. Quy tắc này áp dụng cho cả ba chế độ và không thêm lần đồng bộ nào vào từng lệnh ghi. Giả định đường dẫn tới thư mục chứa AOF đã được lưu bền.
+
 1. Kiểm tra magic, độ dài, phần bù, CRC, opcode và biên tất cả payload trước khi áp dụng. EOF thiếu header frame hoặc payload cuối cho phép cắt tại đầu frame dở, fsync và log vị trí. Sai checksum dù ở frame cuối phải dừng với lỗi và giữ tệp. Không dùng CRC để xác thực đầu gửi.
 2. Ở ranh giới lệnh, chụp tham chiếu đến giá trị bất biến. Lưu offset tương ứng của log cũ tại writer. Worker ghi ảnh vào tệp tạm cùng thư mục trong khi cho phép ghi mới vào log cũ.
 3. Khi writer tuần tự chuyển file, chép đuôi từ offset kể trên, flush, fsync, `os.replace` rồi fsync thư mục. Ghi mới sau đó dùng file mới. Trước thay tên có thể bỏ tệp tạm mà vẫn đọc được log cũ. Khóa tiến trình riêng phải vẫn còn hiệu lực qua lần thay tên.
