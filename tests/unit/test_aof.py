@@ -8,7 +8,7 @@ import pytest
 
 from pyredisearch.persistence import journal as module
 from pyredisearch.persistence.codec import MAGIC, CorruptLog, encode
-from pyredisearch.persistence.disk import Disk, Snapshot, replay, write_snapshot
+from pyredisearch.persistence.disk import Disk, Snapshot, replay, sync_directory, write_snapshot
 from pyredisearch.persistence.journal import Journal
 from pyredisearch.storage.store import Store, Value
 
@@ -40,13 +40,43 @@ def test_corruption_is_fatal(tmp_path: Path, location: int) -> None:
     assert path.read_bytes() == damaged
 
 
+@pytest.mark.parametrize("interrupted", [Path("data"), Path("data/db")])
+def test_new_aof_retries_interrupted_mkdir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupted: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    path = Path("data/db/log")
+    published: list[Path] = []
+    inject = True
+
+    def publish(entry: Path) -> None:
+        if inject and entry == interrupted:
+            raise OSError("interrupted mkdir")
+        sync_directory(entry)
+        published.append(entry)
+
+    monkeypatch.setattr("pyredisearch.persistence.disk.sync_directory", publish)
+    with pytest.raises(OSError, match="interrupted mkdir"):
+        Disk(path).open(Store())
+    # The new directory is visible, but its name may still be lost on power failure.
+    assert interrupted.is_dir()
+    assert not path.exists()
+    inject = False
+    disk = Disk(path)
+    disk.open(Store())
+    disk.close()
+    assert published == [Path("data"), Path("data/db"), path]
+
+
 def test_reopen_retries_failed_directory_sync(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     path = tmp_path / "log"
 
     def fail(file: Path) -> None:
-        raise OSError("directory sync failed")
+        if file == path:
+            raise OSError("directory sync failed")
+        sync_directory(file)
 
     with monkeypatch.context() as patch:
         patch.setattr("pyredisearch.persistence.disk.sync_directory", fail)

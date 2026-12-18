@@ -38,7 +38,7 @@ def launch(path: Path) -> tuple[subprocess.Popen[bytes], socket.socket]:
 
 @pytest.mark.chaos
 def test_kill_during_writes(tmp_path: Path) -> None:
-    path = tmp_path / "log"
+    path = tmp_path / "data" / "db" / "log"
     child, sock = launch(path)
     acknowledged: list[bytes] = []
     try:

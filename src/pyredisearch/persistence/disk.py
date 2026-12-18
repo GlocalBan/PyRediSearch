@@ -22,6 +22,16 @@ def sync_directory(path: Path) -> None:
         os.close(fd)
 
 
+def _ensure_directory(directory: Path) -> None:
+    if directory == directory.parent:
+        return
+    if not directory.is_dir():
+        _ensure_directory(directory.parent)
+        directory.mkdir(exist_ok=True)
+    # The deepest existing directory may be from a crash just after mkdir.
+    sync_directory(directory)
+
+
 def sync(file: BinaryIO) -> None:
     file.flush()
     os.fsync(file.fileno())
@@ -71,7 +81,8 @@ class Disk:
         self.tmp = path.with_name(path.name + ".rewrite")
 
     def open(self, store: Store) -> int:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if not self.path.exists():
+            _ensure_directory(self.path.parent)
         self.lock = self.path.with_name(self.path.name + ".lock").open("ab")
         try:
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
