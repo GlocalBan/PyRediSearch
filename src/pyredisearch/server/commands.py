@@ -5,7 +5,17 @@ import time
 from pyredisearch.access import NOAUTH, NOPERM, WRONGPASS, Access
 from pyredisearch.observability.metrics import Metrics
 from pyredisearch.persistence.journal import Journal
-from pyredisearch.protocol.resp import NULL_ARRAY, OK, PONG, Request, array, bulk, error, integer
+from pyredisearch.protocol.resp import (
+    NIL,
+    NULL_ARRAY,
+    OK,
+    PONG,
+    Request,
+    array,
+    bulk,
+    error,
+    integer,
+)
 from pyredisearch.search.query import SearchError
 from pyredisearch.server.replication import Replication
 from pyredisearch.server.sessions import Session, Sessions
@@ -29,7 +39,7 @@ ARITIES = {
     b"FT.DEL": (1, 1),
     b"FT.SEARCH": (1, 6),
     b"FT.SUGGEST": (1, 3),
-    b"SET": (2, 4),
+    b"SET": (2, 6),
     b"GET": (1, 1),
     b"DEL": (1, 255),
     b"EXISTS": (1, 255),
@@ -101,7 +111,7 @@ def validate(cmd: bytes, args: Request) -> None:
         raise CommandError("ERR unknown command")
     if not bounds[0] <= len(args) <= bounds[1]:
         raise CommandError(ARITY)
-    if cmd in {b"SET", b"FT.ADD"} and len(args) == 3:
+    if cmd == b"FT.ADD" and len(args) == 3:
         raise CommandError(ARITY)
     if cmd in KEY_COMMANDS:
         keys = args if cmd in {b"DEL", b"EXISTS", b"WATCH"} else args[:1]
@@ -139,14 +149,54 @@ class Database:
         self.metrics = Metrics()
         self.replication = Replication(self)
 
-    def deadline(self, duration: bytes, unit: bytes) -> int:
-        if unit not in (b"EX", b"PX"):
-            raise CommandError(SYNTAX)
-        delay = number(duration) * (1000 if unit == b"EX" else 1)
-        result = self.store.clock() + delay
+    def deadline(self, duration: bytes, unit: bytes, *, positive: bool = False) -> int:
+        amount = number(duration)
+        if positive and amount <= 0:
+            raise CommandError("ERR invalid expire time")
+        result = amount * (1000 if unit in (b"EX", b"EXAT") else 1)
+        if unit in (b"EX", b"PX"):
+            result += self.store.clock()
         if result >= 1 << 63:
             raise CommandError("ERR invalid expire time")
         return result
+
+    def set_string(self, args: Request) -> bytes:
+        key, data = args[:2]
+        if len(args) == 2:
+            self.store.put(key, Value(data))
+            return OK
+        condition = b""
+        keep = get = False
+        until = 0
+        options = iter(args[2:])
+        for raw in options:
+            option = raw.upper()
+            if option in (b"NX", b"XX") and not condition:
+                condition = option
+            elif option == b"GET" and not get:
+                get = True
+            elif option == b"KEEPTTL" and not keep and not until:
+                keep = True
+            elif option in (b"EX", b"PX", b"EXAT", b"PXAT") and not keep and not until:
+                duration = next(options, None)
+                if duration is None:
+                    raise CommandError(SYNTAX)
+                until = self.deadline(duration, option, positive=True)
+            else:
+                raise CommandError(SYNTAX)
+
+        old = self.store.get(key) if condition or keep or get else None
+        if get and old and old.doc:
+            raise CommandError(WRONG_TYPE)
+        if (condition == b"NX" and old) or (condition == b"XX" and not old):
+            return bulk(old.data) if get and old else NIL
+        if keep and old:
+            until = old.until
+        if until and until <= self.store.clock():
+            self.store.delete(key)
+        else:
+            self.store.put(key, Value(data, until=until))
+        return bulk(old.data if old else None) if get else OK
 
     def info(self) -> bytes:
         s = self.store
@@ -363,13 +413,16 @@ class Database:
                 if value and not value.doc:
                     raise CommandError(WRONG_TYPE)
                 return integer(int(s.delete(args[0])))
-            case b"SET" | b"FT.ADD":
-                if len(args) not in (2, 4):
-                    raise CommandError(SYNTAX)
-                until = self.deadline(args[3], args[2].upper()) if len(args) == 4 else 0
-                if len(args) == 4 and number(args[3]) <= 0:
-                    raise CommandError("ERR invalid expire time")
-                s.put(args[0], Value(args[1], cmd == b"FT.ADD", until))
+            case b"SET":
+                return self.set_string(args)
+            case b"FT.ADD":
+                until = 0
+                if len(args) == 4:
+                    unit = args[2].upper()
+                    if unit not in (b"EX", b"PX"):
+                        raise CommandError(SYNTAX)
+                    until = self.deadline(args[3], unit, positive=True)
+                s.put(args[0], Value(args[1], True, until))
                 return OK
             case b"GET":
                 value = s.get(args[0], touch=True)

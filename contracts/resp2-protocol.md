@@ -25,7 +25,7 @@ Chấp nhận dòng CRLF rỗng giữa các frame để nhận ECHO cuối của
 |---|---|
 | `AUTH [username] token` | `+OK` khi được phép. Bỏ tên để chọn tài khoản `default` chỉ đọc |
 | `PING [message]`, `ECHO value`, `QUIT` | `+PONG` hoặc bulk, bulk, `+OK` rồi đóng |
-| `SET key value [EX s hoặc PX ms]` | `+OK` thay cả kiểu cũ, xóa TTL trừ khi đặt lại. Thời lượng phải dương |
+| `SET key value [NX hoặc XX] [GET] [EX s, PX ms, EXAT s, PXAT ms hoặc KEEPTTL]` | `+OK` nếu ghi, null bulk nếu không đạt điều kiện. Với GET trả về giá trị chuỗi trước lệnh |
 | `GET key` | bulk, `$-1` khi vắng, `-WRONGTYPE` cho document |
 | `DEL key [key …]`, `EXISTS key [key …]` | số nguyên. DEL chỉ đếm một lần mỗi key thực sự xóa |
 | `EXPIRE key s`, `PEXPIRE key ms` | 0 khi vắng, 1 khi đặt hoặc xóa ngay với thời gian không dương |
@@ -40,6 +40,15 @@ Chấp nhận dòng CRLF rỗng giữa các frame để nhận ECHO cuối của
 Lỗi cú pháp hay arity dùng `-ERR`, vượt ngân sách dùng `-OOM`, lỗi journal dùng `-MISCONF`, ghi vào bản sao dùng `-READONLY`. Validation phải xong trước thay đổi có hiệu lực. Lệnh đọc hợp lệ có thể kích hoạt lazy expiry. Lỗi từng lệnh không làm hỏng khung TCP tiếp theo.
 
 Khi ghi AOF thất bại, máy chủ hủy các phản hồi chưa gửi của lô đang đợi ghi và trả một `-MISCONF` cho mỗi request hoàn chỉnh trong lô. Client vẫn đọc được phản hồi tại vị trí `EXEC`. Máy chủ hủy WATCH, giao dịch chờ và đăng ký kênh của phiên khi phát hiện lỗi. Trên cùng kết nối, vẫn có thể xác thực bằng `AUTH`. Sau đó chỉ còn `PING`, `ECHO`, `INFO` và `QUIT` hoạt động. Các lệnh dữ liệu tiếp tục nhận `-MISCONF` tới khi máy chủ khởi động lại. Dùng `INFO` để xem `aof_failed`. Các chỉ số bộ nhớ có thể bao gồm thay đổi chưa ghi bền.
+
+## Ghi có điều kiện
+
+Các tùy chọn [SET](https://redis.io/docs/latest/commands/set/) không phân biệt hoa thường và có thể đổi vị trí. Chọn tối đa một điều kiện, một GET và một tùy chọn thời hạn. Lệnh có tùy chọn trùng, xung đột, thiếu giá trị hoặc số thời gian không dương trả lỗi trước khi xét điều kiện.
+
+- `NX` chỉ ghi khi khóa chưa tồn tại hoặc đã hết hạn. `XX` chỉ ghi khi khóa còn sống. Nếu không thỏa, giữ nguyên LRU, WATCH, nhật ký và offset nhân bản của khóa đang sống.
+- `GET` trả về chuỗi cũ kể cả khi không ghi, hoặc null bulk khi khóa vắng. Nếu giá trị cũ là tài liệu, trả WRONGTYPE và giữ nguyên chỉ mục. Không dùng GET thì SET có thể thay tài liệu bằng chuỗi.
+- `EX` và `PX` tính từ thời điểm thực thi theo giây và mili giây. `EXAT` và `PXAT` là mốc Unix theo cùng đơn vị. Khi đạt điều kiện với mốc đã qua, xóa giá trị cũ. `KEEPTTL` giữ nguyên hạn tuyệt đối của khóa cũ. Không đặt tùy chọn thời hạn thì khóa mới không hết hạn.
+- Trong MULTI, kiểm tra điều kiện tại EXEC. AOF và bản sao chỉ nhận hiệu ứng cuối, không đánh giá lại điều kiện hay cộng thêm thời gian khi phục hồi.
 
 ## Xác thực
 

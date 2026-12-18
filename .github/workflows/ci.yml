@@ -53,6 +53,11 @@ jobs:
             sudo apt-get install -y --no-install-recommends redis-tools
           fi
           redis-cli --version
+          test "$(redis-cli -2 --raw SET ci:guard first NX EX 60)" = OK
+          test "$(redis-cli -2 --raw SET ci:guard ignored NX GET)" = first
+          test "$(redis-cli -2 --raw SET ci:guard second XX GET KEEPTTL)" = first
+          test "$(redis-cli -2 --raw TTL ci:guard)" -gt 0
+          test "$(redis-cli -2 --raw DEL ci:guard)" = 1
           test "$(redis-cli -2 --raw FT.ADD ci:doc 'Điện toán')" = OK
           test "$(redis-cli -2 --raw FT.SEARCH 'dien toan')" = 0
           compose=(docker compose -f docker/compose.yaml)
