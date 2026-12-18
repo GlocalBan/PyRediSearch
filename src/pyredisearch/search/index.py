@@ -1,7 +1,7 @@
 import heapq
 import math
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, KeysView
 
 from pyredisearch.search.query import Expr, Not, Query, SearchError, positive, term, text
 
@@ -84,20 +84,33 @@ class Index:
                 del self.postings[word]
                 self.trie.remove(word)
 
+    def _ids(self, node: Expr) -> KeysView[bytes] | set[bytes]:
+        # A read-only view avoids copying a common term before intersecting it.
+        if isinstance(node, str):
+            return self.postings.get(node, {}).keys()
+        return self.matches(node)
+
     def matches(self, node: Expr) -> set[bytes]:
         if isinstance(node, str):
             return set(self.postings.get(node, {}))
         if isinstance(node, Not):
-            return self.docs.keys() - self.matches(node.child)
-        left = self.matches(node.left)
+            return self.docs.keys() - self._ids(node.child)
         if node.op == "OR":
-            left.update(self.matches(node.right))
-        elif left:
-            if isinstance(node.right, Not):
-                left.difference_update(self.matches(node.right.child))
-            else:
-                left.intersection_update(self.matches(node.right))
-        return left
+            result = self.matches(node.left)
+            result.update(self._ids(node.right))
+            return result
+        left, right = node.left, node.right
+        if isinstance(left, Not):
+            left, right = right, left
+        candidates = self._ids(left)
+        if not candidates:
+            return set()
+        if isinstance(right, Not):
+            excluded = self._ids(right.child)
+            if len(candidates) < len(excluded):
+                return {key for key in candidates if key not in excluded}
+            return candidates - excluded
+        return candidates & self._ids(right)
 
     def search(
         self, raw: bytes, offset: int = 0, count: int = 10
@@ -133,6 +146,10 @@ class Index:
             if posting:
                 df = len(posting)
                 weights.append((posting, math.log1p((n - df + 0.5) / (df + 0.5)) * 2.2))
+        if not weights:
+            # Without a matching positive term every score is zero. Only IDs break ties.
+            keys = heapq.nsmallest(offset + count, candidates)
+            return len(candidates), [(key, 0.0) for key in keys[offset:]]
         scale = 0.9 * n / self.total
         lengths = self.lengths
 

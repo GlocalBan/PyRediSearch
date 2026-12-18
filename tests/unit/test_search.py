@@ -24,6 +24,35 @@ def test_hand_calculation_and_normalization() -> None:
     assert s.index.trie.suggest(b"m", 10) == ["mây".encode()]
 
 
+def test_boolean_operators_with_rare_common_and_negated_terms() -> None:
+    s = Store()
+    for key, body in ((b"a", "mây"), (b"b", "mây mưa"), (b"c", "mây gió"), (b"d", "gió")):
+        s.put(key, doc(body))
+    operands = {
+        "mưa": {b"b"},
+        "mây": {b"a", b"b", b"c"},
+        "nắng": set(),
+        "NOT mưa": {b"a", b"c", b"d"},
+        "(mưa OR gió)": {b"b", b"c", b"d"},
+        "NOT (mưa OR gió)": {b"a"},
+    }
+    for left, a in operands.items():
+        for right, b in operands.items():
+            for op, expected in (("AND", a & b), ("OR", a | b)):
+                total, hits = s.index.search(f"{left} {op} {right}".encode())
+                assert total == len(expected)
+                assert {key for key, _ in hits} == expected
+                assert s.index.search(f"{right} {op} {left}".encode()) == (total, hits)
+
+
+def test_zero_scores_paginate_by_binary_id() -> None:
+    s = Store()
+    for key in (b"\xff", b"a", b"\x00", b"b"):
+        s.put(key, doc("cloud"))
+    assert s.index.search(b"NOT rain OR missing", 1, 2) == (4, [(b"a", 0.0), (b"b", 0.0)])
+    assert s.index.search(b"NOT rain AND NOT snow", 3, 2) == (4, [(b"\xff", 0.0)])
+
+
 def test_boolean_and_deterministic_ties() -> None:
     s = Store()
     for k, data in [(b"b", "blue sky"), (b"a", "blue sky"), (b"c", "sea sky"), (b"d", "sand")]:

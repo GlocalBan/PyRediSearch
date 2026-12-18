@@ -28,6 +28,17 @@ Mỗi truy vấn dùng một client redis-py, 10 lần làm nóng, 120 mẫu có
 
 Cả ba p95 thấp hơn 25 ms trong điều kiện trên. Chưa có bằng chứng cho truy vấn đồng thời với ghi nặng, tài liệu dài khác biệt hoặc nhiều toán tử phủ định. Phép đo này kiểm tra tốc độ. Cần corpus có nhãn liên quan để đánh giá chất lượng bằng nDCG@10 và Recall@10.
 
+### Đo lại sau khi giảm sao chép tập ID
+
+Với `topic7 AND dữ NOT mạng OR topic8`, máy chủ có thể đối chiếu trực tiếp các ID ứng viên với danh sách của một từ phổ biến. Khi không có từ dương nào có điểm, máy chủ chỉ cần chọn ID theo thứ tự byte. Dùng cùng hàm `benchmarks.run.search` như trên với 50.000 tài liệu, 120 mẫu mỗi lượt, 3 lượt cho mỗi phiên bản. Các lượt chạy theo thứ tự trước, sau, sau, trước, trước, sau.
+
+| Phiên bản | p95 lượt 1 (ms) | p95 lượt 2 (ms) | p95 lượt 3 (ms) | Trung vị p95 (ms) |
+|---|---:|---:|---:|---:|
+| Trước (`829e91d`) | 4,0805 | 2,6434 | 4,7866 | 4,0805 |
+| Sau | 0,6358 | 0,5874 | 0,8165 | 0,6358 |
+
+Đã so sánh thêm năm trang, mỗi trang 100 kết quả. Cả sáu lượt trả cùng 500 ID, thứ tự và điểm BM25. Mức giảm độ trễ phụ thuộc vào tỷ lệ tài liệu khớp từng từ.
+
 ## 3. Điều gì thay đổi qua các lần đo?
 
 | Phiên bản | p95 từ phổ biến | p95 KV đơn lệnh | Thay đổi |
