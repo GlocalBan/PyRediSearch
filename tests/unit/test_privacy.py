@@ -12,6 +12,7 @@ from tools.privacy import IDENT, Rejected, check_text, git, identity, main, scan
         "09" + "12345678",
         "012345" + "678901",
         "ghp_" + "x" * 36,
+        "pyrs_" + "x" * 43,
         "-----BEGIN " + "PRIVATE KEY-----",
         "/" + "home/" + "example/file",
         "password" + " = " + "'" + "x" * 12 + "'",
@@ -56,6 +57,8 @@ def test_install_preserves_git_identity(tmp_path: Path, monkeypatch: pytest.Monk
         ".pyraof-abcd",
         "snap/db.aof.rewrite",
         "snapshot.aof.lock",
+        "users.acl",
+        "admin.token",
     ],
 )
 def test_local_files_stay_private(

@@ -25,7 +25,7 @@ APPROVED = {
 DENIED = re.compile(
     r"(?i)(^|/)(?:\.env(?:\..*)?|\.ssh|\.aws|\.gnupg|\.netrc|\.git-credentials|private|"
     r"data|\.pyraof-.*|.*\.aof\..*|id_rsa|id_ed25519|.*(?:credential|secret).*|"
-    r".*\.(?:env|aof|db|log|key|pem|"
+    r".*\.(?:env|aof|db|log|key|pem|acl|token|"
     r"sqlite3?|p12|pfx|bak|kdbx|bundle|zip))(?:/|$)"
 )
 RULES = {
@@ -36,6 +36,7 @@ RULES = {
     "international phone": r"(?<!\w)\+[1-9](?:[ .()-]?\d){9,14}(?!\w)",
     "identifier": r"(?<![\w.])\d{12}(?![\w.])",
     "private key": r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----",
+    "database token": r"pyrs_[a-zA-Z0-9_-]{43}",
     "credential": r"(?:gh[pousr]_|github_pat_|sk-(?:proj-)?|xox[baprs]-)[\w-]{16,}|AKIA[A-Z0-9]{16}",
     "secret assignment": r"""(?i)\b(?:password|secret|token|api[_-]?key)\b['"]?\s*[:=]\s*['"][^'"\n]{5,}""",
     "authenticated URL": r"(?i)https?://[^/\s]+:[^/\s]+@",

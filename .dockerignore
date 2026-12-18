@@ -4,3 +4,9 @@
 !src/pyredisearch/**
 **/__pycache__/
 **/*.pyc
+**/*.token
+**/*.acl
+**/*.key
+**/*.pem
+**/*.crt
+**/.env*

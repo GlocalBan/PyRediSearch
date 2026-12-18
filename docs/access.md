@@ -1,0 +1,45 @@
+# Phân quyền trên kết nối RESP2
+
+Với cấu hình mặc định, bất kỳ tiến trình nào kết nối được đều có thể gửi lệnh. Dùng `--acl-file` để yêu cầu xác thực trên từng kết nối. PyRediSearch hỗ trợ bốn tài khoản cố định và hai dạng [AUTH](https://redis.io/docs/latest/commands/auth/). Không hỗ trợ lệnh ACL của Redis hay giới hạn theo từng khóa.
+
+## Tạo bộ mã dùng thử
+
+Chạy trên máy cục bộ tin cậy. Đặt dữ liệu và mã truy cập ngoài kho mã. Ví dụ dùng một thư mục tạm cho buổi thử nghiệm. Với dữ liệu lâu dài, dùng nơi lưu an toàn, bền vững do người vận hành quản lý.
+
+```bash
+export PYTHONPATH=src
+work=$(mktemp -d)
+python3.13 -m pyredisearch.access "$work/accounts"
+python3.13 -m pyredisearch --acl-file "$work/accounts/users.acl" \
+  --aof "$work/log.aof" --replication-port 6390
+```
+
+Lệnh đầu tạo thư mục mới với quyền 0700. Mỗi tài khoản có một tệp `.token` riêng. Tệp `users.acl` chỉ chứa tên và SHA-256 của từng mã. Dùng mã ngẫu nhiên do công cụ sinh từ 32 byte qua [secrets](https://docs.python.org/3.13/library/secrets.html). Công cụ không in mã và từ chối ghi đè thư mục có sẵn. Tệp tài khoản và tệp mã phải là tệp thường, không phải liên kết tượng trưng, chỉ chủ sở hữu có quyền đọc và ghi. Máy chủ đọc cấu hình khi khởi động, từ chối dòng sai định dạng, tên lặp hoặc giá trị băm trùng.
+
+| Tài khoản | Phạm vi |
+|---|---|
+| `default` | Đọc mọi khóa, TTL, DBSIZE, INFO, FT.SEARCH, FT.SUGGEST, PING, ECHO và khởi tạo client. Dùng pipeline với `transaction=False`. |
+| `writer` | Thêm lệnh ghi, WATCH, MULTI, EXEC, DISCARD, UNWATCH và Pub/Sub. |
+| `admin` | Thêm CONFIG GET, BGREWRITEAOF và REPLICAOF theo các điều kiện của node. |
+| `replica` | Chỉ dùng ở cổng đồng bộ riêng, có thể nhận toàn bộ dữ liệu. Không dùng cho ứng dụng. |
+
+Trong terminal khác, dùng `redis-cli -2 --askpass PING` với mã của `default`. Dùng `redis-cli -2 --user writer --askpass SET k v` với mã của `writer`. Nhập mã khi client hỏi. Không đặt mã trên dòng lệnh, trong URL hoặc trong Git. Chỉ cấp cho ứng dụng tệp của tài khoản cần dùng.
+
+## Bản sao và sao lưu
+
+Khi có ACL, cổng dữ liệu luôn từ chối mở luồng đồng bộ. Muốn sao lưu hoặc chạy bản sao, mở `--replication-port` trên node chính. Các ví dụ sau dùng cùng giá trị `work` với ví dụ trên. Trong terminal khác, đặt biến này trỏ về thư mục đã tạo.
+
+```bash
+export PYTHONPATH=src
+python3.13 -m pyredisearch.backup create "$work/snapshot.aof" \
+  --port 6390 --token-file "$work/accounts/replica.token"
+python3.13 -m pyredisearch --port 6380 --replicaof 127.0.0.1 6390 \
+  --acl-file "$work/accounts/users.acl" \
+  --upstream-token-file "$work/accounts/replica.token"
+```
+
+Node phụ dùng `--acl-file` cho client đọc và `--upstream-token-file` khi xác thực với node chính. Mỗi lần nối lại đều xác thực từ đầu. Lệnh REPLICAOF trên kết nối dữ liệu không nhận mã truy cập. Nếu đổi mã, tạo bộ mới trong thư mục riêng, cấp lại tệp cho client cần thiết và khởi động lại các node. Có thể bỏ hẳn một dòng trong tệp tài khoản để vô hiệu hóa tài khoản tương ứng sau khi khởi động lại.
+
+## Giới hạn
+
+Các lệnh AUTH trên TCP thường truyền mã dưới dạng rõ. CLI chỉ nhận cấu hình ACL trên địa chỉ loopback khi không mã hóa. Chỉ cấp quyền cho tiến trình cục bộ tin cậy. Tệp AOF và bản sao không được mã hóa. Bảo vệ chúng như dữ liệu gốc.

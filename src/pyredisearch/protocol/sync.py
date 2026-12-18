@@ -6,7 +6,7 @@ import zlib
 from collections.abc import AsyncIterator
 
 from pyredisearch.persistence.codec import HEADER, OP, decode, unpack_header
-from pyredisearch.protocol.resp import MAX_BULK
+from pyredisearch.protocol.resp import MAX_BULK, OK, encode
 from pyredisearch.storage.store import Effects
 
 HELLO = b"+PYRSYNC1\r\n"
@@ -15,6 +15,23 @@ END = bytes(HEADER.size)
 OFFSET = struct.Struct("!Q")
 MANIFEST = struct.Struct("!B16sQQ")
 CRC = struct.Struct("!I")
+
+
+async def request_sync(
+    reader: asyncio.StreamReader,
+    writer: asyncio.StreamWriter,
+    history: bytes,
+    offset: int,
+    token: bytes | None,
+) -> None:
+    async with asyncio.timeout(5):
+        if token is not None:
+            writer.write(encode((b"AUTH", b"replica", token)))
+            await writer.drain()
+            if await reader.readexactly(len(OK)) != OK:
+                raise ValueError("replication authentication failed")
+        writer.write(encode((b"PY.SYNC", history, OFFSET.pack(offset))))
+        await writer.drain()
 
 
 def manifest(partial: bool, history: bytes, target: int, count: int) -> bytes:

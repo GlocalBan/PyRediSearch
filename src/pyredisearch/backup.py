@@ -9,19 +9,20 @@ import tempfile
 from pathlib import Path
 from typing import BinaryIO
 
+from pyredisearch.access import read_token
 from pyredisearch.persistence.codec import MAGIC, encode
 from pyredisearch.persistence.disk import replay, sync, sync_directory
-from pyredisearch.protocol.resp import encode as request
-from pyredisearch.protocol.sync import OFFSET, read_manifest, read_snapshot
+from pyredisearch.protocol.sync import read_manifest, read_snapshot, request_sync
 from pyredisearch.storage.store import Store
 
 
-async def download(stream: BinaryIO, port: int, budget: int) -> tuple[int, str]:
+async def download(
+    stream: BinaryIO, port: int, budget: int, token: bytes | None = None
+) -> tuple[int, str]:
     async with asyncio.timeout(5):
         reader, writer = await asyncio.open_connection("127.0.0.1", port)
     try:
-        writer.write(request((b"PY.SYNC", b"", OFFSET.pack(0))))
-        await writer.drain()
+        await request_sync(reader, writer, b"", 0, token)
         partial, _, target, count = await read_manifest(reader)
         if partial:
             raise ValueError("expected a full snapshot")
@@ -61,13 +62,13 @@ def check(stream: BinaryIO, budget: int, expected: str | None) -> dict[str, int 
     }
 
 
-def create(path: Path, port: int, budget: int) -> dict[str, int | str]:
+def create(path: Path, port: int, budget: int, token: bytes | None = None) -> dict[str, int | str]:
     if os.path.lexists(path):
         raise FileExistsError("File exists")
     fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".pyraof-")
     try:
         with os.fdopen(fd, "w+b") as stream:
-            offset, expected = asyncio.run(download(stream, port, budget))
+            offset, expected = asyncio.run(download(stream, port, budget, token))
             sync(stream)
             report = check(stream, budget, expected)
         # A concurrent creator must win even if it appeared during verification.
@@ -83,6 +84,7 @@ def main() -> None:
     commands = parser.add_subparsers(dest="action", required=True)
     save = commands.add_parser("create", help="save a live snapshot to a new file")
     save.add_argument("--port", type=int, default=6379)
+    save.add_argument("--token-file", type=Path, help="Private replica token file")
     verify = commands.add_parser("check", help="read-only replay and digest check")
     verify.add_argument("--sha256", help="expected SHA-256 from the original create report")
     for cmd in (save, verify):
@@ -95,7 +97,8 @@ def main() -> None:
         if args.action == "create":
             if not 1 <= args.port <= 65535:
                 parser.error("invalid port")
-            result = create(args.path, args.port, args.maxmemory)
+            token = read_token(args.token_file) if args.token_file else None
+            result = create(args.path, args.port, args.maxmemory, token)
         else:
             with args.path.open("rb") as stream:
                 result = check(stream, args.maxmemory, args.sha256)

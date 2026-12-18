@@ -1,12 +1,14 @@
 # Bản sao chỉ đọc và đồng bộ tiếp sau khi mất kết nối
 
-Dùng `--replicaof HOST PORT` trên tiến trình phụ hoặc `REPLICAOF 127.0.0.1 port` trên node RAM rỗng chạy `--no-aof`. Lệnh runtime chỉ cho phép loopback. Node có dữ liệu, journal, kết nối đang phát hoặc đã là bản sao không được đổi vai trò. Không ghi AOF trên bản sao. Hai phía cần đồng hồ và maxmemory phù hợp. Chỉ sử dụng trên mạng tin cậy. Giao thức chưa có TLS, xác thực, quorum hay tự động chuyển vai trò.
+Dùng `--replicaof HOST PORT` trên tiến trình phụ hoặc `REPLICAOF 127.0.0.1 port` trên node RAM rỗng chạy `--no-aof`. Lệnh runtime chỉ cho phép loopback. Node có dữ liệu, journal, kết nối đang phát hoặc đã là bản sao không được đổi vai trò. Không ghi AOF trên bản sao. Hai phía cần đồng hồ và maxmemory phù hợp. Chỉ sử dụng trên mạng tin cậy. Chưa hỗ trợ quorum hay tự động chuyển vai trò.
 
 ## Tách cổng đồng bộ
 
-Để giữ cách dùng cũ, mặc định node chính nhận PY.SYNC làm yêu cầu đầu tiên trên cổng dữ liệu. Khi đặt `--replication-port 6390`, chỉ cổng riêng trên `127.0.0.1` nhận PY.SYNC v1 và v2, kể cả khi cổng dữ liệu lắng nghe trên địa chỉ khác. Yêu cầu mở luồng trên cổng dữ liệu bị từ chối bằng NOPERM. Cổng riêng từ chối lệnh dữ liệu, quản trị và pipeline. Nếu không mở được cả hai cổng, máy chủ nhả các socket cùng khóa AOF trước khi báo lỗi.
+Khi không bật ACL, mặc định node chính nhận PY.SYNC làm yêu cầu đầu tiên trên cổng dữ liệu. Khi đặt `--replication-port 6390`, chỉ cổng riêng trên `127.0.0.1` nhận PY.SYNC v1 và v2, kể cả khi cổng dữ liệu lắng nghe trên địa chỉ khác. Yêu cầu mở luồng trên cổng dữ liệu bị từ chối bằng NOPERM. Cổng riêng từ chối lệnh dữ liệu, quản trị và pipeline. Nếu không mở được cả hai cổng, máy chủ nhả các socket cùng khóa AOF trước khi báo lỗi.
 
 Ví dụ trên cùng máy, chạy node chính với `--port 6379 --replication-port 6390`, node phụ với `--port 6380 --replicaof 127.0.0.1 6390`. Ứng dụng tiếp tục gửi lệnh đến 6379 hoặc đọc tại 6380. Dùng cổng 6390 khi sao lưu. Các tiến trình cùng máy có thể kết nối loopback. Chỉ dùng cấu hình này trong môi trường cục bộ tin cậy.
+
+Khi [bật ACL](../docs/access.md), cổng dữ liệu từ chối mở luồng ngay cả khi chưa cấu hình cổng riêng. Trên cổng riêng, client gửi `AUTH replica token` và phải nhận `+OK` trước khi gửi PY.SYNC. Nếu thiếu AUTH hoặc sai thông tin, máy chủ báo lỗi và đóng socket. Không mở ảnh hay hàng delta trước khi xác thực thành công. Các quy tắc dưới đây áp dụng sau bước này.
 
 ## Trạng thái và giới hạn
 
@@ -18,7 +20,7 @@ Khi phát hiện mất kết nối, bản sao trả MASTERDOWN cho truy vấn d�
 
 ## Giao thức nội bộ v2
 
-Kết nối riêng gửi đúng một yêu cầu đầu tiên là mảng RESP2 gồm `PY.SYNC`, ID lịch sử dạng bytes và offset đã áp dụng dạng số nguyên không dấu 8 byte. Khi chưa có trạng thái dùng ID rỗng và offset 0. Luồng sau đó chỉ đi từ node chính đến node phụ. Mọi số nguyên nhị phân dùng thứ tự byte mạng.
+Yêu cầu mở luồng là mảng RESP2 gồm `PY.SYNC`, ID lịch sử dạng bytes và offset đã áp dụng dạng số nguyên không dấu 8 byte. Khi chưa có trạng thái dùng ID rỗng và offset 0. Luồng sau đó chỉ đi từ node chính đến node phụ. Mọi số nguyên nhị phân dùng thứ tự byte mạng.
 
 1. Node chính chốt offset đích và đăng ký hàng nhận thay đổi mới trong cùng lượt event loop. Nếu ID khớp và toàn bộ phần thiếu nằm trong cửa sổ, nó chọn các frame sau offset đã nhận đến đích, kể cả trường hợp không thiếu gì. Nếu máy chủ vừa khởi động lại, ID khác, offset vượt đích hoặc thiếu lịch sử, nó chụp lại toàn bộ tập giá trị sống.
 2. Sau khi các lệnh tới mốc chốt đạt điều kiện xác nhận AOF, gửi `+PYRSYNC2\r\n`, tiếp theo là phần mô tả dài 33 byte gồm chế độ một byte (0 toàn bộ, 1 nối tiếp), ID 16 byte, offset đích và số frame, mỗi số 8 byte. Cuối phần mô tả là CRC32 của 33 byte đó, dài 4 byte.

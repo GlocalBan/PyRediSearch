@@ -1,6 +1,6 @@
 # Hợp đồng TCP và RESP2 · v1
 
-Máy chủ mặc định `127.0.0.1:6379`, một DB số 0, mỗi kết nối có WATCH, hàng đợi MULTI và subscription riêng. Mặc định dùng mạng tin cậy cục bộ. Chưa có xác thực, TLS hay ACL. Không đặt dịch vụ trực tiếp lên Internet.
+Máy chủ mặc định `127.0.0.1:6379`, một DB số 0, mỗi kết nối có WATCH, hàng đợi MULTI và subscription riêng. Mặc định dùng mạng tin cậy cục bộ. Dùng `--acl-file` để bật xác thực và phân quyền từng kết nối. Không đặt dịch vụ trực tiếp lên Internet.
 
 ## Framing
 
@@ -19,6 +19,7 @@ Chấp nhận dòng CRLF rỗng giữa các frame để nhận ECHO cuối của
 
 | Cú pháp | Phản hồi |
 |---|---|
+| `AUTH [username] token` | `+OK` khi được phép. Bỏ tên để chọn tài khoản `default` chỉ đọc |
 | `PING [message]`, `ECHO value`, `QUIT` | `+PONG` hoặc bulk, bulk, `+OK` rồi đóng |
 | `SET key value [EX s hoặc PX ms]` | `+OK` thay cả kiểu cũ, xóa TTL trừ khi đặt lại. Thời lượng phải dương |
 | `GET key` | bulk, `$-1` khi vắng, `-WRONGTYPE` cho document |
@@ -34,7 +35,13 @@ Chấp nhận dòng CRLF rỗng giữa các frame để nhận ECHO cuối của
 
 Lỗi cú pháp hay arity dùng `-ERR`, vượt ngân sách dùng `-OOM`, lỗi journal dùng `-MISCONF`, ghi vào bản sao dùng `-READONLY`. Validation phải xong trước thay đổi có hiệu lực. Lệnh đọc hợp lệ có thể kích hoạt lazy expiry. Lỗi từng lệnh không làm hỏng khung TCP tiếp theo.
 
-Khi ghi AOF thất bại, máy chủ hủy các phản hồi chưa gửi của lô đang đợi ghi và trả một `-MISCONF` cho mỗi request hoàn chỉnh trong lô. Client vẫn đọc được phản hồi tại vị trí `EXEC`. Máy chủ hủy WATCH, giao dịch chờ và đăng ký kênh của phiên khi phát hiện lỗi. Trên cùng kết nối, các lệnh sau đó chỉ còn `PING`, `ECHO`, `INFO` và `QUIT` hoạt động. Các lệnh dữ liệu tiếp tục nhận `-MISCONF` tới khi máy chủ khởi động lại. Dùng `INFO` để xem `aof_failed`. Các chỉ số bộ nhớ có thể bao gồm thay đổi chưa ghi bền.
+Khi ghi AOF thất bại, máy chủ hủy các phản hồi chưa gửi của lô đang đợi ghi và trả một `-MISCONF` cho mỗi request hoàn chỉnh trong lô. Client vẫn đọc được phản hồi tại vị trí `EXEC`. Máy chủ hủy WATCH, giao dịch chờ và đăng ký kênh của phiên khi phát hiện lỗi. Trên cùng kết nối, vẫn có thể xác thực bằng `AUTH`. Sau đó chỉ còn `PING`, `ECHO`, `INFO` và `QUIT` hoạt động. Các lệnh dữ liệu tiếp tục nhận `-MISCONF` tới khi máy chủ khởi động lại. Dùng `INFO` để xem `aof_failed`. Các chỉ số bộ nhớ có thể bao gồm thay đổi chưa ghi bền.
+
+## Xác thực
+
+Khi bật ACL, trước khi xác thực chỉ có AUTH và QUIT được phép trên cổng dữ liệu. Thiếu xác thực trả `-NOAUTH`, sai thông tin trả `-WRONGPASS`, thiếu quyền trả `-NOPERM`. Ba lần xác thực sai liên tiếp trên cùng kết nối sẽ đóng kết nối. Không bật ACL thì AUTH trả lỗi. [Danh sách quyền và cách tạo mã](../docs/access.md).
+
+AUTH không được xếp hàng. Mọi lần gọi, kể cả thất bại, đều gỡ WATCH, hủy giao dịch, bỏ các kênh đã đăng ký và xóa quyền cũ trước khi kiểm tra tài khoản mới. Kiểm tra quyền trước khi xếp lệnh trong MULTI. Lệnh bị từ chối làm EXEC trả EXECABORT. Tài khoản đọc không được ghi dữ liệu hoặc đổi vai trò node. Đọc vẫn có thể chạm LRU hay dọn khóa hết hạn.
 
 ## Thứ tự và giao dịch
 

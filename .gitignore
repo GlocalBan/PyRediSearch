@@ -23,6 +23,8 @@ data/
 *.pem
 *.der
 *.key
+*.acl
+*.token
 *.crt
 *.pfx
 *.p12

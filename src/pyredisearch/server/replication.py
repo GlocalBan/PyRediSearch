@@ -13,7 +13,6 @@ from uuid import uuid4
 from pyredisearch.persistence.codec import encode
 from pyredisearch.persistence.journal import Ticket
 from pyredisearch.protocol.resp import Request, error
-from pyredisearch.protocol.resp import encode as request
 from pyredisearch.protocol.sync import (
     END,
     HELLO,
@@ -22,6 +21,7 @@ from pyredisearch.protocol.sync import (
     read_manifest,
     read_record,
     read_snapshot,
+    request_sync,
 )
 from pyredisearch.storage.store import CommandError, Effects, Store
 
@@ -76,7 +76,7 @@ class Replication:
         for feed in self.feeds:
             feed.send(frame, ticket)
 
-    def follow(self, host: str, port: int) -> None:
+    def follow(self, host: str, port: int, token: bytes | None = None) -> None:
         if self.db.journal or self.db.store.nodes or self.feeds or self.task:
             raise CommandError("ERR REPLICAOF requires an empty volatile node")
         if not 1 <= port <= 65535:
@@ -84,7 +84,7 @@ class Replication:
         self.history = b""
         self.backlog.clear()
         self.offset = self.backlog_bytes = 0
-        self.task = asyncio.create_task(self._follow(host, port))
+        self.task = asyncio.create_task(self._follow(host, port, token))
 
     async def close(self) -> None:
         if self.task:
@@ -179,14 +179,13 @@ class Replication:
         finally:
             self.feeds.discard(feed)
 
-    async def _follow(self, host: str, port: int) -> None:
+    async def _follow(self, host: str, port: int, token: bytes | None) -> None:
         while True:
             try:
                 async with asyncio.timeout(5):
                     reader, writer = await asyncio.open_connection(host, port)
                 try:
-                    writer.write(request((b"PY.SYNC", self.history, OFFSET.pack(self.offset))))
-                    await writer.drain()
+                    await request_sync(reader, writer, self.history, self.offset, token)
                     await self._receive(reader)
                 finally:
                     self.online = False

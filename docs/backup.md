@@ -2,6 +2,8 @@
 
 Cần một node chính PyRediSearch hỗ trợ đồng bộ v2 trên máy cục bộ. Chạy các lệnh từ thư mục dự án bằng Python 3.13 trở lên. Ví dụ giữ dữ liệu ngoài kho mã và dùng một thư mục riêng cho mỗi lần sao lưu.
 
+Khi bật ACL, dùng [cổng riêng và tệp mã của replica](access.md#bản-sao-và-sao-lưu).
+
 ## Tạo bản sao
 
 ```bash

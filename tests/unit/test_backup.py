@@ -17,7 +17,9 @@ DIGEST = hashlib.sha256(IMAGE).hexdigest()
 HISTORY = bytes(range(16))
 
 
-async def write_image(stream: BinaryIO, port: int, budget: int) -> tuple[int, str]:
+async def write_image(
+    stream: BinaryIO, port: int, budget: int, token: bytes | None
+) -> tuple[int, str]:
     stream.write(IMAGE)
     return 9, DIGEST
 

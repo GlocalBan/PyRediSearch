@@ -4,7 +4,8 @@ from contextlib import suppress
 from functools import partial
 from time import monotonic
 
-from pyredisearch.protocol.resp import Parser, ProtocolError, error
+from pyredisearch.access import NOAUTH, WRONGPASS
+from pyredisearch.protocol.resp import OK, Parser, ProtocolError, error
 from pyredisearch.server.commands import Database
 from pyredisearch.server.sessions import Session
 
@@ -14,7 +15,7 @@ BATCH = 32
 BATCH_SECONDS = 0.002
 MAX_REPLY = 256 * 1024
 MISCONF = error("MISCONF journal failed, restart required")
-DIAGNOSTICS = (b"PING", b"ECHO", b"QUIT", b"INFO")
+DIAGNOSTICS = (b"AUTH", b"PING", b"ECHO", b"QUIT", b"INFO")
 
 
 class Server:
@@ -148,8 +149,18 @@ class Server:
                                 incomplete = True
                                 break
                             frame_deadline = None
+                            if sync_only and first and self.db.access:
+                                if request[0].upper() != b"AUTH":
+                                    writer.write(NOAUTH)
+                                    return
+                                if self.db.access.authenticate(request[1:]) != b"replica":
+                                    writer.write(WRONGPASS)
+                                    return
+                                first = False
+                                writer.write(OK)
+                                continue
                             if sync_only or (first and request[0] == b"PY.SYNC"):
-                                if not sync_only and self.sync_listener:
+                                if not sync_only and (self.sync_listener or self.db.access):
                                     writer.write(error("NOPERM replication requires its own port"))
                                     return
                                 if request[0] != b"PY.SYNC" or parser.compact():

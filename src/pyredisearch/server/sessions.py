@@ -11,6 +11,8 @@ from pyredisearch.storage.store import CommandError
 class Session:
     writer: asyncio.StreamWriter | None = None
     closing: bool = False
+    account: bytes | None = None
+    auth_failures: int = 0
     watched: set[bytes] = field(default_factory=set)
     channels: set[bytes] = field(default_factory=set)
     dirty: bool = False

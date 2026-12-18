@@ -2,6 +2,7 @@
 
 import time
 
+from pyredisearch.access import NOAUTH, NOPERM, WRONGPASS, Access
 from pyredisearch.observability.metrics import Metrics
 from pyredisearch.persistence.journal import Journal
 from pyredisearch.protocol.resp import NULL_ARRAY, OK, PONG, Request, array, bulk, error, integer
@@ -16,6 +17,7 @@ SYNTAX = "ERR syntax error"
 
 # Counts exclude the command name. Key lengths are checked before any mutation.
 ARITIES = {
+    b"AUTH": (1, 2),
     b"REPLICAOF": (2, 2),
     b"CONFIG": (2, 2),
     b"PING": (0, 1),
@@ -49,6 +51,37 @@ ARITIES = {
 }
 WRITES = {b"FT.ADD", b"FT.DEL", b"SET", b"EXPIRE", b"PEXPIRE", b"DEL"}
 
+
+READ_COMMANDS = {
+    b"CLIENT",
+    b"DBSIZE",
+    b"ECHO",
+    b"EXISTS",
+    b"FT.SEARCH",
+    b"FT.SUGGEST",
+    b"GET",
+    b"INFO",
+    b"PING",
+    b"PTTL",
+    b"QUIT",
+    b"SELECT",
+    b"TTL",
+}
+WRITER_COMMANDS = (
+    READ_COMMANDS
+    | WRITES
+    | {
+        b"DISCARD",
+        b"EXEC",
+        b"MULTI",
+        b"PUBLISH",
+        b"SUBSCRIBE",
+        b"UNSUBSCRIBE",
+        b"WATCH",
+        b"UNWATCH",
+    }
+)
+PERMITTED = {b"default": READ_COMMANDS, b"writer": WRITER_COMMANDS, b"admin": set(ARITIES)}
 
 KEY_COMMANDS = WRITES | {b"WATCH", b"GET", b"EXISTS", b"TTL", b"PTTL"}
 
@@ -90,7 +123,14 @@ TX_EXCLUDED = {
 
 
 class Database:
-    def __init__(self, store: Store | None = None, journal: Journal | None = None) -> None:
+    def __init__(
+        self,
+        store: Store | None = None,
+        journal: Journal | None = None,
+        *,
+        access: Access | None = None,
+    ) -> None:
+        self.access = access
         self.journal = journal
         self.store = store or Store()
         self.commands = 0
@@ -140,11 +180,36 @@ class Database:
         }
         return bulk("".join(f"{k}:{v}\r\n" for k, v in metrics.items()).encode())
 
+    def _authenticate(self, client: Session, args: Request) -> bytes:
+        # Never transfer queued commands, watches or subscriptions across identities.
+        self.sessions.disconnect(client)
+        client.account = None
+        if self.access is None:
+            return error("ERR AUTH is disabled")
+        account = self.access.authenticate(args)
+        if account not in PERMITTED:
+            client.auth_failures += 1
+            if client.auth_failures >= 3:
+                client.closing = True
+            return WRONGPASS
+        client.account = account
+        client.auth_failures = 0
+        return OK
+
     def execute(self, client: Session, request: Request) -> bytes:
         start = time.perf_counter_ns()
         self.commands += 1
         cmd, args = request[0].upper(), request[1:]
         try:
+            if cmd == b"AUTH":
+                return self._authenticate(client, args)
+            if self.access is not None and cmd != b"QUIT":
+                if client.account is None:
+                    return NOAUTH
+                if cmd not in PERMITTED[client.account]:
+                    if client.queued is not None:
+                        client.invalid = True
+                    return NOPERM
             validate(cmd, args)
             if self.replication.task:
                 if cmd in WRITES or cmd in {
