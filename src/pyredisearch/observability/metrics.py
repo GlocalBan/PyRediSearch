@@ -9,6 +9,7 @@ class Metrics:
 
     def __init__(self) -> None:
         self.latencies: deque[int] = deque(maxlen=2048)
+        self.request_timeouts = 0
         self.tick = time.monotonic()
         self.previous = self.rate = 0
 
@@ -23,6 +24,7 @@ class Metrics:
         samples = sorted(self.latencies)
         p95 = samples[math.ceil(0.95 * len(samples)) - 1] if samples else 0
         return {
+            "request_timeouts": self.request_timeouts,
             "instantaneous_ops_per_sec": self.rate,
             "command_p95_us": p95 // 1000,
             "peak_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024,

@@ -8,6 +8,7 @@ from pyredisearch.server.commands import Database
 from pyredisearch.server.sessions import Session
 
 MAX_CLIENTS = 512
+FRAME_TIMEOUT = 10.0
 BATCH = 32
 BATCH_SECONDS = 0.002
 MAX_REPLY = 256 * 1024
@@ -83,6 +84,7 @@ class Server:
         client = Session(writer)
         log = self.db.journal
         first = True
+        frame_deadline: float | None = None
         loop = asyncio.get_running_loop()
         try:
             while not client.closing:
@@ -90,10 +92,25 @@ class Server:
                     self.last_read.pop(writer, None)
                 else:
                     self.last_read[writer] = loop.time()
-                chunk = await reader.read(65536)
+                if parser.compact():
+                    if frame_deadline is None:
+                        frame_deadline = loop.time() + FRAME_TIMEOUT
+                    try:
+                        async with asyncio.timeout_at(frame_deadline):
+                            chunk = await reader.read(65536)
+                        if loop.time() >= frame_deadline:
+                            raise TimeoutError
+                    except TimeoutError:
+                        self.db.metrics.request_timeouts += 1
+                        writer.write(error("ERR request timeout"))
+                        break
+                else:
+                    frame_deadline = None
+                    chunk = await reader.read(65536)
                 if not chunk:
                     break
                 parser.feed(chunk)
+                del chunk
                 while not client.closing:
                     deadline = monotonic() + BATCH_SECONDS
                     out = bytearray()
@@ -107,6 +124,7 @@ class Server:
                             if request is None:
                                 incomplete = True
                                 break
+                            frame_deadline = None
                             if first and request[0] == b"PY.SYNC":
                                 self.last_read.pop(writer, None)
                                 await self.db.replication.stream(reader, writer, request[1:])
@@ -131,6 +149,7 @@ class Server:
                                 self.db.replication.publish(
                                     changes, frame, log.tail if log else None
                                 )
+                                del changes, frame
                             # A wide search can cost more than an entire batch of cheap commands.
                             if client.closing or len(out) >= MAX_REPLY or monotonic() >= deadline:
                                 break
@@ -150,6 +169,7 @@ class Server:
                                 await writer.drain()
                         else:
                             await writer.drain()
+                    del out
                     if incomplete:
                         break
                     await asyncio.sleep(0)

@@ -54,3 +54,19 @@ def test_binary_roundtrip(parts: list[list[bytes]], width: int) -> None:
 def test_reject(wire: bytes) -> None:
     with pytest.raises(ProtocolError):
         chunks(wire, 1)
+
+
+def test_read_boundary_retains_only_the_incomplete_frame() -> None:
+    parser = Parser()
+    request = encode((b"SET", b"key", b"x" * (1 << 20)))
+    for partial in (b"", b"\r", b"*1\r\n", b"*1\r\n$4\r\nPI"):
+        parser.feed(request + b"\r\n" + partial)
+        assert parser.pop() is not None
+        assert parser.pop() is None
+        assert parser.compact() == bool(partial)
+        assert bytes(parser.buf) == partial
+        if partial:
+            wire = encode((b"PING",))
+            parser.feed(b"\n" + wire if partial == b"\r" else wire[len(partial) :])
+            assert parser.pop() == (b"PING",)
+            assert parser.pop() is None

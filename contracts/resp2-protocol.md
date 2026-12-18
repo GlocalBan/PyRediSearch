@@ -49,3 +49,9 @@ Tương thích trong tập lệnh trên với `redis-cli -2` và `redis.Redis(pr
 - MULTI cho tối đa 16 lệnh, tổng 2 MiB tên lệnh và payload. Một GET trả tối đa 1 MiB cộng framing. WATCH tối đa 256 key và Pub/Sub tối đa 256 kênh mỗi phiên. PUBLISH không vào AOF. Người nhận quá chậm có thể bị ngắt kết nối.
 
 Trong `INFO`, `aof_queued_frames` đếm các frame còn nằm trong hàng đợi. Khi worker lấy một lô ra, số này giảm ngay. `aof_pending_bytes` vẫn tính cả lô đang chờ I/O. Cả hai bằng 0 khi tắt AOF. Hàng đợi rỗng không xác nhận dữ liệu đã qua fsync.
+
+## Thời gian chờ nhận lệnh
+
+Sau khi xử lý các lệnh trọn vẹn, máy chủ loại phần dữ liệu đã đọc khỏi bộ đệm. Nếu còn một frame dở, máy chủ cho tối đa 10 giây kể từ lúc bắt đầu chờ phần tiếp theo. Gửi thêm vài byte không gia hạn. Một lệnh đã hoàn tất kết thúc thời hạn đó, kể cả khi cùng gói có phần đầu của lệnh kế tiếp. Quy tắc này áp dụng cả khi đang nghe kênh Pub/Sub. Khi quá hạn, máy chủ tăng `request_timeouts` trong INFO, gửi `-ERR request timeout` nếu có thể rồi đóng kết nối, bỏ phần thiếu, WATCH, MULTI và các đăng ký kênh. Không áp dụng hạn 10 giây này cho lệnh đã nhận đủ đang chờ ghi đĩa.
+
+Nếu không còn byte dở, kết nối thường có thể chờ lệnh mới khoảng 120 giây. Phiên đang nghe kênh và luồng đồng bộ đã bắt tay không chịu hạn nhàn rỗi này. Thời gian đo bằng đồng hồ đơn điệu của event loop.

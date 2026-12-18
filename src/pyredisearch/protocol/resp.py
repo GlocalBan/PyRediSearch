@@ -51,11 +51,17 @@ class Parser:
         self.size = -1
         self.args: list[bytes] = []
 
-    def feed(self, chunk: bytes) -> None:
+    def compact(self) -> bool:
+        """Discard completed requests before waiting. Return whether bytes remain."""
         if self.start:
             del self.buf[: self.start]
             self.pos -= self.start
             self.start = 0
+        return bool(self.buf)
+
+    def feed(self, chunk: bytes) -> None:
+        if self.start:
+            self.compact()
         self.buf.extend(chunk)
 
     def _length(self, marker: int) -> int | None:

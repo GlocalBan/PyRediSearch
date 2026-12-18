@@ -122,7 +122,8 @@ class Journal:
                 self.pending -= count
             if ticket:
                 ticket.set()
-            for _ in batch:
+            # Iterating frames would retain the last one across the next queue wait.
+            for _ in range(len(batch)):
                 self.queue.task_done()
             del batch
 

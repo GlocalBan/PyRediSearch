@@ -57,3 +57,68 @@ async def test_busy_pipeline_yields_only_between_commands(monkeypatch: pytest.Mo
         assert events == [b"a", b"b", b"other", b"c"]
     finally:
         await server.close()
+
+
+@pytest.mark.parametrize("subscribed", [False, True])
+async def test_partial_frame_timeout_closes_and_cleans_session(
+    monkeypatch: pytest.MonkeyPatch, subscribed: bool
+) -> None:
+    monkeypatch.setattr(tcp, "FRAME_TIMEOUT", 0.05)
+    server = Server(Database())
+    port = await server.start()
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    try:
+        wire = encode((b"WATCH", b"k"))
+        reply = b"+OK\r\n"
+        if subscribed:
+            wire += encode((b"SUBSCRIBE", b"news"))
+            reply += b"*3\r\n$9\r\nsubscribe\r\n$4\r\nnews\r\n:1\r\n"
+        else:
+            wire += encode((b"MULTI",)) + encode((b"SET", b"k", b"staged"))
+            reply += b"+OK\r\n+QUEUED\r\n"
+        writer.write(wire + b"*1\r\n")
+        async with asyncio.timeout(1):
+            assert await reader.read() == reply + b"-ERR request timeout\r\n"
+        assert server.db.metrics.request_timeouts == 1
+        assert not server.db.store.nodes
+        assert not server.db.sessions.watches
+        assert not server.db.sessions.subscribers
+    finally:
+        writer.close()
+        await writer.wait_closed()
+        await server.close()
+
+
+async def test_fragment_deadline_does_not_slide_or_leak_to_next_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    deadlines: asyncio.Queue[float] = asyncio.Queue()
+    timeout_at = asyncio.timeout_at
+
+    def observe(when: float | None) -> asyncio.Timeout:
+        if when is not None:
+            deadlines.put_nowait(when)
+        return timeout_at(when)
+
+    monkeypatch.setattr(asyncio, "timeout_at", observe)
+    server = Server(Database())
+    port = await server.start()
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    try:
+        async with asyncio.timeout(1):
+            writer.write(b"*1\r\n")
+            first = await deadlines.get()
+            writer.write(b"$4\r\nP")
+            assert await deadlines.get() == first
+            writer.write(b"ING\r\n*1\r\n")
+            assert await reader.readline() == b"+PONG\r\n"
+            assert await deadlines.get() > first
+            writer.write(b"$4\r\nPING\r\n\r\n")
+            assert await reader.readline() == b"+PONG\r\n"
+            assert deadlines.empty()
+            writer.write(encode((b"QUIT",)))
+            assert await reader.read() == b"+OK\r\n"
+    finally:
+        writer.close()
+        await writer.wait_closed()
+        await server.close()

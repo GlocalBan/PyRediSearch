@@ -101,3 +101,14 @@ Chạy `uv run python -m benchmarks.reconnect --runs 3`. Trong một tiến trì
 | v2 | 1.157.848 | 166 | 504,39 · 501,44 · 503,20 | 503,20 |
 
 Số byte tính một chiều từ node chính đến bản sao, gồm mô tả và mốc kết thúc, chưa tính tiêu đề TCP/IP. V2 thêm 8 byte cho mỗi bản ghi và 45 byte cố định ở lần đầu. Khi nối lại, cả ba lượt chỉ truyền một frame giao dịch. Thời gian tính từ lúc quan sát bản sao mất liên kết đến khi quan sát thấy sẵn sàng, gồm khoảng chờ thử lại 500 ms. Không tính thời gian phát hiện sự cố. Khi mất nhiều cập nhật hơn sức chứa cửa sổ hoặc node chính khởi động lại, vẫn cần tải toàn bộ.
+
+## 9. Bộ nhớ còn giữ khi kết nối ngừng gửi
+
+Chạy `uv run python -m benchmarks.idle` trên Python 3.13. Tạo 24 kết nối TCP loopback rồi mới bật `tracemalloc`. Từng kết nối lần lượt ghi 1 MiB vào cùng khóa `same`, nhận OK và giữ socket mở. Đợi 100 ms, thu gom rác và đo chênh lệch so với lúc trước ghi. Mỗi hàng dưới đây là trung vị ba lượt, xen kẽ mã tại `69a72bc` và bản đã sửa. Cả hai đều giữ một giá trị sống với chi phí logic 1.048.708 byte.
+
+| Cấu hình | Byte còn giữ trước | Byte còn giữ sau | Đỉnh trước (byte) | Đỉnh sau (byte) |
+|---|---:|---:|---:|---:|
+| Tắt AOF | 53.343.507 | 1.094.798 | 53.607.315 | 3.281.621 |
+| AOF với fsync no | 78.568.574 | 1.089.706 | 79.619.400 | 4.329.898 |
+
+Bản cũ giữ lại dữ liệu đã phân tích, hiệu ứng và bản ghi cuối trên từng kết nối. Worker đĩa cũng giữ tham chiếu tới bản ghi cuối sau khi xong lô. Giải phóng các tham chiếu này trước lần chờ kế tiếp giảm 98,6% số byte còn giữ với AOF trong phép đo trên. Số đo gồm phân bổ Python của cả client lẫn server trong cùng tiến trình. RSS, bộ đệm kernel và trường hợp ghi đồng thời cần đo riêng.
