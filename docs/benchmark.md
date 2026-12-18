@@ -158,3 +158,19 @@ Chạy `uv run python -m benchmarks.boolean`. Mỗi lượt tạo máy chủ loo
 [Đủ 10 truy vấn và 6 lượt đo](benchmark-boolean.csv). Với mỗi truy vấn, SHA-256 tính trên chuỗi `repr` của các phản hồi liên tiếp, gồm cả lần làm nóng và các trang 100 kết quả đến hạng 1.000 hoặc hết tập khớp. Tính mã băm và kiểm tra phân trang ngoài khoảng đo. Cả sáu lượt đều cho cùng chữ ký từng truy vấn. Để đối chiếu, dùng cùng phiên bản Python và redis-py.
 
 Kết quả cải thiện rõ nhất khi phủ định lồng nhau trên tập nhỏ. Truy vấn phủ định khớp gần như mọi tài liệu vẫn phải duyệt nhiều ID. Có dao động giữa các lượt, ví dụ p95 của truy vấn 500 kết quả sau thay đổi dao động từ 0,6747 đến 2,5321 ms. Không suy rộng thành cam kết độ trễ dưới tải đồng thời.
+
+## 11. GET khi truy vấn nhiều từ
+
+Chạy `uv run python -m benchmarks.wide` trên Linux x86-64, Python 3.13.5, AOF `everysec`. Máy chủ có 20.000 tài liệu cùng độ dài. Mỗi ca phát 1.000 GET cách nhau 2 ms và 10 truy vấn FT.SEARCH cách nhau 200 ms từ kết nối khác. Độ trễ tính từ thời điểm dự kiến gửi. Một lượt truy vấn làm nóng cung cấp 10 ID và điểm cần đối chiếu cho cả ca. Đã so SHA-256 của phản hồi giữa các lượt. Tất cả truy vấn khớp 20.000 tài liệu.
+
+| Truy vấn | p99 GET trước (ms) | p99 GET sau (ms) | p50 tìm trước (ms) | p50 tìm sau (ms) |
+|---|---:|---:|---:|---:|
+| Một từ chung | 21,71 | 7,44 | 6,50 | 6,83 |
+| 12 từ chung, mỗi từ xuất hiện một lần | 107,81 | 4,88 | 72,26 | 5,57 |
+| Một từ chung và 20 từ hiếm | 59,84 | 17,26 | 57,24 | 10,80 |
+| 20 từ chia đều các tài liệu, mỗi tài liệu khớp một từ | 62,48 | 24,92 | 53,38 | 20,99 |
+| Phủ định từ vắng và ba từ hiếm | 12,42 | 3,03 | 12,43 | 1,12 |
+
+Các từ nối bằng OR. Bảng dùng trung vị của từng phân vị trong ba lượt mỗi phiên bản. [CSV của sáu lượt](benchmark-wide.csv), mốc gốc `3653b7c`. Thứ tự sau, trước, trước, sau, sau, trước. Các lượt chạy tuần tự sau một cặp làm nóng, có tải ghi dài hạn trên cùng máy. Đường xử lý một từ giữ nguyên và dùng làm đối chứng. Dao động ở ca này cho thấy p99 GET cũng chịu ảnh hưởng từ máy chạy thử. Chỉ có 10 mẫu tìm kiếm mỗi ca mỗi lượt. Không dùng p95 của 10 mẫu này làm mục tiêu vận hành.
+
+Khi mọi từ có điểm đều xuất hiện đúng một lần trong mọi tài liệu và truy vấn khớp toàn bộ kho, BM25 giảm theo độ dài. Có thể chọn theo độ dài và ID rồi chỉ tính điểm trang cần trả. Với truy vấn mà tối đa một phần ba số cặp từ và tài liệu cần chấm có mặt trong chỉ mục, máy chủ có thể cộng trực tiếp từ danh sách ID của từng từ theo thứ tự cố định. Bảng điểm tạm giới hạn 65.536 ID. Khi không thỏa các điều kiện trên, máy chủ vẫn chấm theo từng ứng viên. Các ca có tần suất và độ dài khác nhau được kiểm riêng về tính đúng. Không áp dụng trực tiếp mức giảm trong bảng cho dữ liệu tự nhiên.

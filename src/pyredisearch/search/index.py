@@ -19,6 +19,7 @@ type Postings = dict[str, dict[bytes, int]]
 type IDs = KeysView[bytes] | set[bytes]
 MAX_VISITS = 4096
 MAX_MERGE = 262_144
+MAX_SCORES = 65_536
 TOO_BROAD = "ERR accent expansion too broad"
 
 
@@ -153,7 +154,10 @@ class Index:
     def _select(self, node: Expr, postings: Postings) -> tuple[IDs, bool]:
         """Return IDs and whether they are exclusions. Only the root needs a complement."""
         if isinstance(node, str):
-            return postings.get(node, {}).keys(), False
+            ids: IDs = postings.get(node, {}).keys()
+            if len(ids) == len(self.docs):
+                return set(), True
+            return ids, False
         if isinstance(node, Not):
             ids, excluded = self._select(node.child, postings)
             if not excluded and len(ids) == len(self.docs):
@@ -162,10 +166,14 @@ class Index:
 
         union = node.op == "OR"
         left, invert_left = self._select(node.left, postings)
-        if not left and invert_left == union:
-            # Empty AND anything, or universal OR anything.
-            return left, invert_left
+        if not left:
+            # Short-circuit the absorbing operand and skip the identity operand.
+            if invert_left == union:
+                return left, invert_left
+            return self._select(node.right, postings)
         right, invert_right = self._select(node.right, postings)
+        if not right:
+            return (right, invert_right) if invert_right == union else (left, invert_left)
         if invert_left == invert_right:
             # De Morgan swaps intersection and union for two exclusions.
             if union == invert_left:
@@ -233,13 +241,44 @@ class Index:
         scale = 0.9 * n / self.total
         lengths = self.lengths
 
+        # If every positive term occurs once everywhere, BM25 decreases strictly
+        # with document length. Score only the selected page, in the original order.
+        limit = offset + count
+        if total == n and all(len(p) == n and sum(p.values()) == n for p, _ in weights):
+            page = heapq.nsmallest(limit, ((size, key) for key, size in lengths.items()))
+            hits = []
+            for size, key in page[offset:]:
+                k = 0.3 + scale * size
+                score = 0.0
+                for _, weight in weights:
+                    score += weight / (1 + k)
+                hits.append((key, score))
+            return total, hits
+
         def scored() -> Iterator[tuple[float, bytes]]:
+            entries = sum(len(posting) for posting, _ in weights)
+            if min(total, entries) <= MAX_SCORES and entries * 3 <= total * len(weights):
+                # Sparse disjunctions: accumulate actual postings in stable term order.
+                scores: dict[bytes, float] = {}
+                for posting, weight in weights:
+                    for key, tf in posting.items():
+                        if (key in ids) == excluded:
+                            continue
+                        k = 0.3 + scale * lengths[key]
+                        scores[key] = scores.get(key, 0.0) + weight * tf / (tf + k)
+                if len(scores) >= limit or len(scores) == total:
+                    for key, score in scores.items():
+                        yield -score, key
+                else:
+                    for key in candidates:
+                        yield -scores.get(key, 0.0), key
+                return
             for key in candidates:
                 k = 0.3 + scale * lengths[key]
                 score = 0.0
                 for posting, weight in weights:
-                    tf = posting.get(key, 0)
-                    score += weight * tf / (tf + k)
+                    if tf := posting.get(key, 0):
+                        score += weight * tf / (tf + k)
                 yield -score, key
 
         top = heapq.nsmallest(offset + count, scored())

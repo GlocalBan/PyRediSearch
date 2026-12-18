@@ -1,6 +1,6 @@
 import math
 from collections.abc import Iterator
-from typing import Never
+from typing import Any, Never
 from unicodedata import normalize
 
 import pytest
@@ -264,3 +264,40 @@ def test_exclusions_preserve_positive_scores_and_do_not_mutate_postings() -> Non
     assert idx.search(b"NOT red AND NOT blue") == (1, [(b"b", 0.0)])
     assert idx.search(b"NOT red OR NOT blue") == (3, [(b"a", 0.0), (b"b", 0.0), (b"y", 0.0)])
     assert idx.postings == original
+
+
+@pytest.mark.parametrize("dense", [True, False])
+def test_wide_search_avoids_per_document_lookups_for_every_query_term(dense: bool) -> None:
+    s = Store()
+    tags = [f"tag{i}" for i in range(12)]
+    query = " OR ".join(tags).encode()
+    for i in range(100):
+        body = " ".join(tags) if dense else tags[i % len(tags)]
+        s.put(bytes([i]), doc(body + " extra" * (i % 3)))
+    idx = s.index
+    lookups = 0
+
+    class CountingPosting(dict[bytes, int]):
+        def get(self, key: bytes, default: Any = None) -> Any:
+            nonlocal lookups
+            lookups += 1
+            return super().get(key, default)
+
+    expected = idx.search(query, 11, 10)
+    idx.postings = {word: CountingPosting(posting) for word, posting in idx.postings.items()}
+    assert idx.search(query, 11, 10) == expected
+    assert lookups < 100 * len(tags) // 2
+
+
+def test_sparse_scores_respect_filters_and_fill_zero_score_slots() -> None:
+    s = Store()
+    for i in range(100):
+        body = {0: "ma mây", 1: "má", 2: "má ma", 50: "ma mây", 99: "má"}.get(i, "x")
+        s.put(bytes([i]), doc(body))
+    idx = s.index
+    query = b"(NOT x OR NOT may) AND NOT may OR ma NOT may"
+    count, hits = idx.search(query, 0, 5, noaccents=True)
+    exact = idx.search(b"ma NOT may", noaccents=True)[1]
+    assert count == 98 and hits == [*exact, (bytes([3]), 0.0), (bytes([4]), 0.0)]
+    assert idx.search(query, 1, 2, noaccents=True) == (98, exact[1:3])
+    assert idx.search(query, 96, 10, noaccents=True) == (98, [(b"a", 0.0), (b"b", 0.0)])
