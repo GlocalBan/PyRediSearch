@@ -139,3 +139,22 @@ Chạy `uv run python -m benchmarks.idle` trên Python 3.13. Tạo 24 kết nố
 | AOF với fsync no | 78.568.574 | 1.089.706 | 79.619.400 | 4.329.898 |
 
 Bản cũ giữ lại dữ liệu đã phân tích, hiệu ứng và bản ghi cuối trên từng kết nối. Worker đĩa cũng giữ tham chiếu tới bản ghi cuối sau khi xong lô. Giải phóng các tham chiếu này trước lần chờ kế tiếp giảm 98,6% số byte còn giữ với AOF trong phép đo trên. Số đo gồm phân bổ Python của cả client lẫn server trong cùng tiến trình. RSS, bộ đệm kernel và trường hợp ghi đồng thời cần đo riêng.
+
+## 10. Phủ định lồng nhau trên 50.000 tài liệu
+
+Máy chủ giữ tập ID cần loại cho mỗi biểu thức phủ định. Khi hai lần phủ định triệt tiêu nhau, có thể dùng lại danh sách của từ gốc. Với `NOT a AND NOT b`, máy chủ gộp hai tập loại trước khi duyệt tài liệu sống. Khi cần chấm điểm, các từ dương vẫn lấy từ cây truy vấn gốc.
+
+Chạy `uv run python -m benchmarks.boolean`. Mỗi lượt tạo máy chủ loopback riêng, AOF `everysec`, cùng tập dữ liệu mục 2. Một client redis-py qua TCP, 10 lần làm nóng và 120 mẫu mỗi truy vấn với `WITHSCORES LIMIT 0 10`. Mỗi ô là trung vị của ba giá trị p95. Đo theo thứ tự trước, sau, sau, trước, trước, sau. Mốc trước là `3943667`. Có một tiến trình thử ghi dài hạn riêng chạy song song trên cùng máy Linux x86-64 với Python 3.13.5.
+
+| Truy vấn | Số kết quả | p95 trước (ms) | p95 sau (ms) |
+|---|---:|---:|---:|
+| `NOT NOT code17` | 50 | 9,9757 | 0,2233 |
+| `NOT (NOT code17 AND NOT topic8)` | 550 | 10,8814 | 0,5153 |
+| `NOT topic7 AND NOT topic8` | 49.000 | 14,0597 | 5,8158 |
+| `NOT python` | 0 | 4,1809 | 0,1427 |
+| `NOT missing` | 50.000 | 9,4712 | 3,3871 |
+| `topic7 AND dữ NOT mạng OR topic8` | 500 | 0,7352 | 0,6778 |
+
+[Đủ 10 truy vấn và 6 lượt đo](benchmark-boolean.csv). Với mỗi truy vấn, SHA-256 tính trên chuỗi `repr` của các phản hồi liên tiếp, gồm cả lần làm nóng và các trang 100 kết quả đến hạng 1.000 hoặc hết tập khớp. Tính mã băm và kiểm tra phân trang ngoài khoảng đo. Cả sáu lượt đều cho cùng chữ ký từng truy vấn. Để đối chiếu, dùng cùng phiên bản Python và redis-py.
+
+Kết quả cải thiện rõ nhất khi phủ định lồng nhau trên tập nhỏ. Truy vấn phủ định khớp gần như mọi tài liệu vẫn phải duyệt nhiều ID. Có dao động giữa các lượt, ví dụ p95 của truy vấn 500 kết quả sau thay đổi dao động từ 0,6747 đến 2,5321 ms. Không suy rộng thành cam kết độ trễ dưới tải đồng thời.

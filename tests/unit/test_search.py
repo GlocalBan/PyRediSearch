@@ -1,4 +1,6 @@
 import math
+from collections.abc import Iterator
+from typing import Never
 from unicodedata import normalize
 
 import pytest
@@ -224,3 +226,41 @@ def test_folded_suggest_checks_entire_prefix_budget_before_emitting(
     for invalid in (b"ma ma", b"", b"\xff", b"a" * 65, b"x" * 513):
         with pytest.raises(SearchError):
             suggest(invalid, 1, noaccents=True)
+
+
+def test_negations_cancel_without_enumerating_all_documents() -> None:
+    s = Store()
+    for key, body in [(b"a", "điện"), (b"b", "điển"), (b"c", "mây"), (b"d", "khác")]:
+        s.put(key, doc(body))
+    idx = s.index
+    expected = idx.search(b"dien OR may", noaccents=True)
+    expected_single = idx.search(b"dien", noaccents=True)
+
+    class NoScan(dict[bytes, object]):
+        def keys(self) -> Never:
+            raise AssertionError("unexpected complete document scan")
+
+        def __iter__(self) -> Iterator[bytes]:
+            raise AssertionError("unexpected complete document scan")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(idx, "docs", NoScan(idx.docs))
+        assert idx.search(b"NOT (NOT dien AND NOT may)", noaccents=True) == expected
+        assert idx.search(b"NOT NOT dien", noaccents=True) == expected_single
+        assert idx.search(b"NOT NOT missing", noaccents=True) == (0, [])
+
+
+def test_exclusions_preserve_positive_scores_and_do_not_mutate_postings() -> None:
+    s = Store()
+    for key, body in [(b"z", "red red blue"), (b"a", "blue"), (b"y", "red"), (b"b", "green")]:
+        s.put(key, doc(body))
+    idx = s.index
+    original = {term: posting.copy() for term, posting in idx.postings.items()}
+    red = idx.search(b"red")[1]
+    for query in (b"NOT blue OR red", b"red OR NOT blue", b"NOT (blue AND NOT red)"):
+        assert idx.search(query) == (3, [*red, (b"b", 0.0)])
+        assert idx.search(query, 2, 1) == (3, [(b"b", 0.0)])
+        assert idx.search(query, 3, 1) == (3, [])
+    assert idx.search(b"NOT red AND NOT blue") == (1, [(b"b", 0.0)])
+    assert idx.search(b"NOT red OR NOT blue") == (3, [(b"a", 0.0), (b"b", 0.0), (b"y", 0.0)])
+    assert idx.postings == original

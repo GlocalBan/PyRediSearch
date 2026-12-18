@@ -1,7 +1,7 @@
 import heapq
 import math
 from collections import Counter
-from collections.abc import Iterator, KeysView
+from collections.abc import Iterable, Iterator, KeysView
 
 from pyredisearch.search.query import (
     FOLD,
@@ -16,6 +16,7 @@ from pyredisearch.search.query import (
 )
 
 type Postings = dict[str, dict[bytes, int]]
+type IDs = KeysView[bytes] | set[bytes]
 MAX_VISITS = 4096
 MAX_MERGE = 262_144
 TOO_BROAD = "ERR accent expansion too broad"
@@ -149,35 +150,41 @@ class Index:
                 result[word] = merged
         return result
 
-    def _ids(self, node: Expr, postings: Postings) -> KeysView[bytes] | set[bytes]:
-        # A read-only view avoids copying a common term before intersecting it.
+    def _select(self, node: Expr, postings: Postings) -> tuple[IDs, bool]:
+        """Return IDs and whether they are exclusions. Only the root needs a complement."""
         if isinstance(node, str):
-            return postings.get(node, {}).keys()
-        return self.matches(node, postings)
+            return postings.get(node, {}).keys(), False
+        if isinstance(node, Not):
+            ids, excluded = self._select(node.child, postings)
+            if not excluded and len(ids) == len(self.docs):
+                return set(), False
+            return ids, not excluded
+
+        union = node.op == "OR"
+        left, invert_left = self._select(node.left, postings)
+        if not left and invert_left == union:
+            # Empty AND anything, or universal OR anything.
+            return left, invert_left
+        right, invert_right = self._select(node.right, postings)
+        if invert_left == invert_right:
+            # De Morgan swaps intersection and union for two exclusions.
+            if union == invert_left:
+                return left & right, invert_left
+            if isinstance(left, set):
+                left.update(right)
+                return left, invert_left
+            return left | right, invert_left
+
+        # A AND NOT B includes A - B. NOT A OR B excludes A - B.
+        if invert_left != union:
+            left, right = right, left
+        if len(left) < len(right):
+            return {key for key in left if key not in right}, union
+        return left - right, union
 
     def matches(self, node: Expr, postings: Postings | None = None) -> set[bytes]:
-        if postings is None:
-            postings = self.postings
-        if isinstance(node, str):
-            return set(postings.get(node, {}))
-        if isinstance(node, Not):
-            return self.docs.keys() - self._ids(node.child, postings)
-        if node.op == "OR":
-            result = self.matches(node.left, postings)
-            result.update(self._ids(node.right, postings))
-            return result
-        left, right = node.left, node.right
-        if isinstance(left, Not):
-            left, right = right, left
-        candidates = self._ids(left, postings)
-        if not candidates:
-            return set()
-        if isinstance(right, Not):
-            excluded = self._ids(right.child, postings)
-            if len(candidates) < len(excluded):
-                return {key for key in candidates if key not in excluded}
-            return candidates - excluded
-        return candidates & self._ids(right, postings)
+        ids, excluded = self._select(node, self.postings if postings is None else postings)
+        return self.docs.keys() - ids if excluded else set(ids)
 
     def search(
         self, raw: bytes, offset: int = 0, count: int = 10, *, noaccents: bool = False
@@ -206,9 +213,13 @@ class Index:
                 ),
             )
             return df, [(key, -score) for score, key in ranked[offset:]]
-        candidates = self.matches(tree, postings)
-        if not candidates:
-            return 0, []
+        ids, excluded = self._select(tree, postings)
+        total = n - len(ids) if excluded else len(ids)
+        if total <= offset:
+            return total, []
+        candidates: Iterable[bytes] = ids
+        if excluded:
+            candidates = (key for key in self.docs if key not in ids) if ids else self.docs.keys()
         weights: list[tuple[dict[bytes, int], float]] = []
         for word in sorted(positive(tree)):
             posting = postings.get(word)
@@ -218,7 +229,7 @@ class Index:
         if not weights:
             # Without a matching positive term every score is zero. Only IDs break ties.
             keys = heapq.nsmallest(offset + count, candidates)
-            return len(candidates), [(key, 0.0) for key in keys[offset:]]
+            return total, [(key, 0.0) for key in keys[offset:]]
         scale = 0.9 * n / self.total
         lengths = self.lengths
 
@@ -232,4 +243,4 @@ class Index:
                 yield -score, key
 
         top = heapq.nsmallest(offset + count, scored())
-        return len(candidates), [(key, -neg) for neg, key in top[offset:]]
+        return total, [(key, -neg) for neg, key in top[offset:]]
