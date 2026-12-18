@@ -90,3 +90,14 @@ Trên Linux, chạy thử nhanh với `uv run python -m benchmarks.soak --second
 Chương trình thay vòng 1.024 tài liệu, mỗi lần ghi tạo 32 từ riêng biệt. Mỗi lô gồm 16 lần ghi và một INFO, nghỉ 100 ms giữa các lô. Đỉnh số frame chờ và số byte chưa ghi chỉ tính trên các mẫu INFO trong khoảng vừa qua. RSS hiện tại đọc từ `/proc/<pid>/statm` của tiến trình máy chủ. Tốc độ tăng kích thước tệp là chênh lệch ròng, có thể âm sau thu gọn.
 
 Mỗi khoảng đo kiểm tra số khóa, tài liệu, từ và ID trả về cho từ đầu tiên của từng phiên bản còn sống. Sau đó yêu cầu BGREWRITEAOF nếu lượt trước đã xong và còn thời gian chạy. Khi hết thời gian, đo từ lúc yêu cầu dừng đến khi tiến trình thoát, sao chép nhật ký đã đóng, khởi động tiến trình mới từ bản sao, kiểm tra lại các điều kiện và kích thước tệp. Thời gian khởi động kết thúc khi nhận READY. Thử nghiệm này có dừng ghi trước khi sao lưu và không mô phỏng mất điện.
+
+## 8. Đồng bộ lại khi bỏ lỡ một giao dịch
+
+Chạy `uv run python -m benchmarks.reconnect --runs 3`. Trong một tiến trình Python, tạo node chính và bản sao dùng TCP loopback qua một kết nối trung gian đếm byte. Nạp trước 20.000 tài liệu, đợi bản sao sẵn sàng rồi chủ động ngắt kết nối. Cảnh báo mất liên kết ở bước này là dự kiến. Trong thời gian gián đoạn, thực hiện một EXEC gồm thay tài liệu, xóa khóa và đổi tài liệu khác thành chuỗi. Kiểm SHA-256 trên các cặp khóa và giá trị đã mã hóa theo thứ tự khóa sau khi đồng bộ, đồng thời kiểm tra kết quả tìm kiếm. Không bật AOF trong phép đo này.
+
+| Giao thức | Lần đầu (byte) | Nối lại (byte) | Thời gian ngừng đọc từng lượt (ms) | Trung vị (ms) |
+|---|---:|---:|---|---:|
+| v1 tại `c27e7f8` | 997.803 | 997.758 | 948,43 · 1.015,58 · 846,83 | 948,43 |
+| v2 | 1.157.848 | 166 | 504,39 · 501,44 · 503,20 | 503,20 |
+
+Số byte tính một chiều từ node chính đến bản sao, gồm mô tả và mốc kết thúc, chưa tính tiêu đề TCP/IP. V2 thêm 8 byte cho mỗi bản ghi và 45 byte cố định ở lần đầu. Khi nối lại, cả ba lượt chỉ truyền một frame giao dịch. Thời gian tính từ lúc quan sát bản sao mất liên kết đến khi quan sát thấy sẵn sàng, gồm khoảng chờ thử lại 500 ms. Không tính thời gian phát hiện sự cố. Khi mất nhiều cập nhật hơn sức chứa cửa sổ hoặc node chính khởi động lại, vẫn cần tải toàn bộ.

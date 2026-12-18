@@ -57,7 +57,7 @@ Mở [bảng theo dõi cục bộ](http://127.0.0.1:8000). Đổi biến môi tr
 
 ![Dashboard đọc dữ liệu thật từ server thử nghiệm](docs/dashboard.png)
 
-Trong terminal riêng, tạo node phụ đọc từ node chính đang chạy. Khi liên kết mất, node phụ từ chối đọc sau khi phát hiện và tự tải lại snapshot. Không dùng cùng tệp nhật ký cho hai tiến trình.
+Trong terminal riêng, tạo node phụ đọc từ node chính đang chạy. Khi phát hiện mất kết nối, node phụ tạm từ chối đọc và tự yêu cầu các thay đổi còn thiếu. Nếu không còn đủ lịch sử, node phụ tải lại toàn bộ. Nâng cấp node chính trước các bản sao. Không dùng cùng tệp nhật ký cho hai tiến trình.
 
 ```bash
 uv run pyredisearch --port 6380 --replicaof 127.0.0.1 6379
@@ -80,6 +80,7 @@ uv run python -m benchmarks.run --quick --runs 1
 uv run python -m benchmarks.run --runs 3
 uv run python -m benchmarks.mixed --runs 3
 uv run python -m benchmarks.memory
+uv run python -m benchmarks.reconnect --quick --runs 1
 uv run python -m benchmarks.relevance
 uv run python -m benchmarks.accents --quick --runs 1
 uv run python -m benchmarks.soak --seconds 10 --interval 3

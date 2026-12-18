@@ -15,8 +15,8 @@ from pyredisearch.persistence.codec import encode as record
 from pyredisearch.persistence.disk import Disk, Snapshot, write_snapshot
 from pyredisearch.persistence.journal import Journal
 from pyredisearch.protocol.resp import OK, PONG, encode
+from pyredisearch.protocol.sync import END, HELLO, OFFSET, read_manifest, read_record
 from pyredisearch.server.commands import Database
-from pyredisearch.server.replication import END, HELLO
 from pyredisearch.server.tcp import Server
 from pyredisearch.storage.store import Effects, Store, Value
 
@@ -258,4 +258,70 @@ async def test_info_reports_queued_frames(tmp_path: Path) -> None:
             info = await client.info()
             assert info["aof_queued_frames"] == info["aof_pending_bytes"] == 0
     finally:
+        await server.close()
+
+
+@pytest.mark.parametrize("fail", [False, True])
+async def test_reconnect_fences_unacknowledged_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail: bool
+) -> None:
+    journal = Journal(tmp_path / "log", "always")
+    server = Server(Database(journal=journal))
+    port = await server.start()
+    entered, release = asyncio.Event(), threading.Event()
+    append = journal.disk.append
+    loop = asyncio.get_running_loop()
+
+    def blocked(frames: Iterable[bytes], durable: bool) -> None:
+        loop.call_soon_threadsafe(entered.set)
+        if not release.wait(5) or fail:
+            raise OSError("injected sync failure")
+        append(frames, durable)
+
+    writers = []
+    try:
+        async with asyncio.timeout(6):
+            r, w = await asyncio.open_connection("127.0.0.1", port)
+            writers.append(w)
+            w.write(encode((b"PY.SYNC", b"", OFFSET.pack(0))))
+            mode, history, target, count = await read_manifest(r)
+            assert (mode, target, count) == (False, 0, 0)
+            assert await read_record(r) == (0, None)
+            w.close()
+            await w.wait_closed()
+
+            monkeypatch.setattr(journal.disk, "append", blocked)
+            client, writer = await asyncio.open_connection("127.0.0.1", port)
+            writers.append(writer)
+            writer.write(encode((b"SET", b"k", b"tentative")))
+            await entered.wait()
+            reached = asyncio.Event()
+            barrier = journal.barrier
+
+            async def waiting() -> bool:
+                reached.set()
+                return await barrier()
+
+            monkeypatch.setattr(journal, "barrier", waiting)
+            replica, req = await asyncio.open_connection("127.0.0.1", port)
+            writers.append(req)
+            req.write(encode((b"PY.SYNC", history, OFFSET.pack(0))))
+            response = asyncio.create_task(read_manifest(replica))
+            await reached.wait()
+            assert not response.done()
+            release.set()
+            if fail:
+                assert (await client.readline()).startswith(b"-MISCONF")
+                with pytest.raises(asyncio.IncompleteReadError) as exc:
+                    await response
+                assert not exc.value.partial
+            else:
+                assert await client.readline() == OK
+                assert await response == (True, history, 1, 1)
+                assert await read_record(replica) == (1, ((b"k", Value(b"tentative")),))
+                assert await read_record(replica) == (1, None)
+    finally:
+        release.set()
+        for writer in writers:
+            writer.close()
         await server.close()

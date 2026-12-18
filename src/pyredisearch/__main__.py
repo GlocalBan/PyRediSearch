@@ -37,7 +37,7 @@ def main() -> None:
         "--replicaof",
         nargs=2,
         metavar=("HOST", "PORT"),
-        help="Read-only, full resync on reconnect, no local AOF",
+        help="Read-only, resumable replication, no local AOF",
     )
     args = parser.parse_args()
     if args.replicaof and (

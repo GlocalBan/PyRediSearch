@@ -116,6 +116,10 @@ class Database:
             "connected_replicas": len(self.replication.feeds),
             "replica_link_up": int(self.replication.online),
             "replica_full_syncs": self.replication.syncs,
+            "replica_partial_syncs": self.replication.partials,
+            "replication_offset": self.replication.offset,
+            "replication_backlog_frames": len(self.replication.backlog),
+            "replication_backlog_bytes": self.replication.backlog_bytes,
             "replica_deltas": self.replication.deltas,
             "watched_keys": len(self.sessions.watches),
             "pubsub_channels": len(self.sessions.subscribers),
@@ -161,7 +165,7 @@ class Database:
                     b"DISCARD",
                     b"UNWATCH",
                 }:
-                    raise CommandError("MASTERDOWN full synchronization required")
+                    raise CommandError("MASTERDOWN synchronization required")
             if client.channels and cmd not in {b"PING", b"QUIT", b"SUBSCRIBE", b"UNSUBSCRIBE"}:
                 raise CommandError("ERR command unavailable in subscription mode")
             if client.queued is not None and cmd not in (b"EXEC", b"DISCARD"):

@@ -3,7 +3,6 @@ import logging
 from contextlib import suppress
 from time import monotonic
 
-from pyredisearch.persistence.codec import encode
 from pyredisearch.protocol.resp import Parser, ProtocolError, error
 from pyredisearch.server.commands import Database
 from pyredisearch.server.sessions import Session
@@ -108,9 +107,9 @@ class Server:
                             if request is None:
                                 incomplete = True
                                 break
-                            if first and request == (b"PY.SYNC",):
+                            if first and request[0] == b"PY.SYNC":
                                 self.last_read.pop(writer, None)
-                                await self.db.replication.stream(reader, writer)
+                                await self.db.replication.stream(reader, writer, request[1:])
                                 return
                             first = False
                             if log:
@@ -129,10 +128,9 @@ class Server:
                             if self.db.store.changes:
                                 changes = self.db.store.take_changes()
                                 frame = log.submit(changes) if log else b""
-                                if self.db.replication.feeds:
-                                    frame = frame or encode(changes)
-                                    for feed in self.db.replication.feeds:
-                                        feed.send(frame, log.tail if log else None)
+                                self.db.replication.publish(
+                                    changes, frame, log.tail if log else None
+                                )
                             # A wide search can cost more than an entire batch of cheap commands.
                             if client.closing or len(out) >= MAX_REPLY or monotonic() >= deadline:
                                 break
