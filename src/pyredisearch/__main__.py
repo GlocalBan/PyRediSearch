@@ -23,7 +23,11 @@ async def serve(
     for sig in (signal.SIGINT, signal.SIGTERM):
         asyncio.get_running_loop().add_signal_handler(sig, stop.set)
     journal = None if args.no_aof or args.replicaof else Journal(args.aof, args.fsync)
-    server = Server(Database(Store(args.maxmemory), journal, access=access))
+    server = Server(
+        Database(
+            Store(args.maxmemory), journal, access=access, max_search_work=args.max_search_work
+        )
+    )
     if args.replicaof:
         server.db.replication.follow(
             args.replicaof[0], int(args.replicaof[1]), upstream, tls=source_tls
@@ -51,6 +55,12 @@ def main() -> None:
     parser.add_argument("--tls-key", type=Path, help="Private PEM key file")
     parser.add_argument("--upstream-ca", type=Path, help="Trusted CA for the replication source")
     parser.add_argument("--maxmemory", type=int, default=256 << 20, help="Logical byte budget")
+    parser.add_argument(
+        "--max-search-work",
+        type=int,
+        default=0,
+        help="Limit estimated ID and scoring work per FT.SEARCH or EXEC (0 disables)",
+    )
     parser.add_argument("--aof", type=Path, default=Path("data/appendonly.aof"))
     parser.add_argument("--no-aof", action="store_true")
     parser.add_argument("--fsync", choices=["always", "everysec", "no"], default="everysec")
@@ -77,6 +87,8 @@ def main() -> None:
             parser.error("a read replica cannot serve replication")
     if args.maxmemory <= 0:
         parser.error("maxmemory must be positive")
+    if args.max_search_work < 0:
+        parser.error("max-search-work must be non-negative")
     if bool(args.tls_cert) != bool(args.tls_key):
         parser.error("provide both --tls-cert and --tls-key")
     if args.upstream_ca and not args.replicaof:

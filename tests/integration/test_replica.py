@@ -248,3 +248,30 @@ async def test_replica_keeps_last_valid_image_until_primary_fits_again() -> None
     finally:
         await follower.close()
         await primary.close()
+
+
+async def test_search_budget_belongs_to_the_replica_across_full_sync() -> None:
+    primary = Server(Database())
+    follower = Server(Database(max_search_work=1))
+    port = await primary.start()
+    target = await follower.start()
+    try:
+        async with (
+            Redis(host="127.0.0.1", port=port, protocol=2) as a,
+            Redis(host="127.0.0.1", port=target, protocol=2) as b,
+        ):
+            write: Callable[..., Awaitable[object]] = a.execute_command
+            read: Callable[..., Awaitable[object]] = b.execute_command
+            for key in ("a", "b"):
+                await write("FT.ADD", key, f"base {key}")
+            await read("REPLICAOF", "127.0.0.1", port)
+            await eventually(lambda: follower.db.replication.online)
+            assert await write("FT.SEARCH", "base") == [2, b"a", b"b"]
+            with pytest.raises(ResponseError, match="work limit"):
+                await read("FT.SEARCH", "base")
+            assert await read("FT.SEARCH", "b") == [1, b"b"]
+            assert (await a.info())["search_limit_rejections"] == 0
+            assert (await b.info())["search_limit_rejections"] == 1
+    finally:
+        await follower.close()
+        await primary.close()

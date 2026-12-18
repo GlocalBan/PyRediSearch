@@ -16,6 +16,7 @@ from pyredisearch.protocol.resp import (
     error,
     integer,
 )
+from pyredisearch.search.index import SearchLimit, SearchWork
 from pyredisearch.search.query import SearchError
 from pyredisearch.server.replication import Replication
 from pyredisearch.server.sessions import Session, Sessions
@@ -139,7 +140,12 @@ class Database:
         journal: Journal | None = None,
         *,
         access: Access | None = None,
+        max_search_work: int = 0,
     ) -> None:
+        if max_search_work < 0:
+            raise ValueError("negative search work limit")
+        self.max_search_work = max_search_work
+        self.search_limit_rejections = 0
         self.access = access
         self.journal = journal
         self.store = store or Store()
@@ -242,6 +248,8 @@ class Database:
             "keys": len(s.nodes),
             "documents": len(s.index.docs),
             "terms": len(s.index.postings),
+            "max_search_work": self.max_search_work,
+            "search_limit_rejections": self.search_limit_rejections,
             "aof_enabled": int(self.journal is not None),
             "aof_queued_frames": self.journal.queue.qsize() if self.journal else 0,
             "aof_pending_bytes": self.journal.pending if self.journal else 0,
@@ -330,16 +338,17 @@ class Database:
             if client.dirty:
                 return NULL_ARRAY
             output = []
+            work = SearchWork(self.max_search_work)
             for action, args in queued:
                 try:
-                    output.append(self.run(client, action, args))
+                    output.append(self.run(client, action, args, work))
                 except (CommandError, SearchError) as exc:
                     output.append(error(str(exc)))
             return array(output)
         finally:
             self.sessions.reset(client)
 
-    def search(self, args: Request) -> bytes:
+    def search(self, args: Request, work: SearchWork) -> bytes:
         self.store.expire_due()
         options = args[1:]
         scores = noaccents = False
@@ -357,7 +366,13 @@ class Database:
             if len(options) != 3 or options[0].upper() != b"LIMIT":
                 raise CommandError(SYNTAX)
             offset, count = number(options[1]), number(options[2])
-        total, hits = self.store.index.search(args[0], offset, count, noaccents=noaccents)
+        try:
+            total, hits = self.store.index.search(
+                args[0], offset, count, noaccents=noaccents, work=work
+            )
+        except SearchLimit:
+            self.search_limit_rejections += 1
+            raise
         result = [integer(total)]
         for key, score in hits:
             result.append(bulk(key))
@@ -365,7 +380,9 @@ class Database:
                 result.append(bulk(format(score, ".15g").encode()))
         return array(result)
 
-    def run(self, client: Session, cmd: bytes, args: Request) -> bytes:
+    def run(
+        self, client: Session, cmd: bytes, args: Request, work: SearchWork | None = None
+    ) -> bytes:
         s = self.store
         match cmd:
             case b"REPLICAOF":
@@ -419,7 +436,7 @@ class Database:
                 s.expire_due()
                 return integer(len(s.nodes))
             case b"FT.SEARCH":
-                return self.search(args)
+                return self.search(args, work or SearchWork(self.max_search_work))
             case b"FT.SUGGEST":
                 s.expire_due()
                 noaccents = len(args) > 1 and args[1].upper() == b"NOACCENTS"

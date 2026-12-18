@@ -77,6 +77,8 @@ async def search(q: str, noaccents: bool = False) -> dict[str, object]:
     try:
         data = await asyncio.to_thread(_query, q, noaccents)
     except (OSError, ValueError, RedisError) as exc:
+        if isinstance(exc, ResponseError) and str(exc) == "search work limit exceeded":
+            raise HTTPException(422, "Truy vấn quá rộng. Hãy thu hẹp điều kiện tìm kiếm.") from None
         if isinstance(exc, ResponseError) and str(exc).startswith(
             ("invalid ", "expected UTF-8", "accent expansion too broad")
         ):

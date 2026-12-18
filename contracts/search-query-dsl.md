@@ -40,3 +40,21 @@ term = idf × tf × 2.2 / (tf + K)
 Sắp giảm theo tổng điểm rồi tăng theo ID bytes. Tập rỗng trả `[0]`. Truy vấn chỉ phủ định có điểm 0. Phải loại tài liệu hết hạn khỏi cả N, df và avgdl trước khi chấm. SET đè document, DEL, FT.DEL, TTL và LRU cùng đi qua một đường gỡ posting, độ dài và nhánh trie không dùng nữa. Replay phải sinh cùng kết quả trên cùng tập tài liệu sống.
 
 Ví dụ với d1 = “mây mây”, d2 = “biển”, truy vấn “mây” cho tf = 2, df = 1, N = 2, avgdl = 1,5 và điểm d1 bằng `ln(2) × 4.4 / 3.5`.
+
+## Giới hạn công việc tìm kiếm
+
+Đặt `--max-search-work N` trên từng node để giới hạn chi phí ước tính của `FT.SEARCH`. Số nguyên 0 mặc định tắt giới hạn này. Số âm làm máy chủ từ chối khởi động. `INFO` trả `max_search_work` và tổng số truy vấn bị chặn do vượt ngưỡng `search_limit_rejections` từ khi chạy. Ngưỡng áp dụng cho mọi tài khoản, kể cả trên replica sau đồng bộ.
+
+Mỗi lệnh có ngân sách riêng. Các truy vấn cùng một `EXEC` chia sẻ một ngân sách vì chúng chạy liền nhau trên event loop. Trước mỗi bước, máy chủ trừ số đơn vị dưới đây. Nếu không đủ, bước đó không chạy và không bị trừ. Chi phí các bước đã thực hiện vẫn được tính.
+
+| Bước | Số đơn vị |
+|---|---|
+| Gộp nhiều cách viết cho một từ không dấu | Tổng số cặp từ và ID đầu vào của nhóm |
+| Phép toán trên hai tập ID | Giao tính kích thước tập nhỏ hơn. Hợp và hiệu tính tổng hai kích thước. Bỏ qua thao tác được rút gọn với tập rỗng hoặc toàn bộ |
+| Xếp hạng truy vấn một từ | Số ID trong danh sách của từ |
+| Xếp hạng biểu thức | Số ứng viên, hoặc toàn bộ số tài liệu nếu cần lấy phần bù, cộng chi phí chấm điểm |
+| Chấm điểm biểu thức | Số ứng viên nhân số từ dương phân biệt có trong chỉ mục. Nếu dùng [cách cộng theo danh sách từ thưa](../docs/benchmark.md#11-get-khi-truy-vấn-nhiều-từ), tính tổng số cặp từ và ID trong các danh sách đó |
+
+Ví dụ, với 20.000 tài liệu có đủ 12 từ phân biệt, truy vấn OR của cả 12 từ cần 260.000 đơn vị. Tìm riêng một từ trong số đó cần 20.000. Giảm `count` không giảm số tài liệu phải xét để xếp hạng. Nếu `offset` đã vượt trang cuối, bỏ qua bước xếp hạng.
+
+Khi bị chặn, máy chủ trả `-ERR search work limit exceeded` thay vì kết quả một phần. Trong `EXEC`, lỗi nằm tại vị trí lệnh tương ứng. Các lệnh khác vẫn chạy theo quy tắc giao dịch. Dashboard trả HTTP 422 và đề nghị thu hẹp truy vấn. Đây là ước lượng theo kích thước dữ liệu. Thời gian dọn TTL, duyệt trie, bộ nhớ thực, số yêu cầu mỗi giây và thời gian chạy thực tế nằm ngoài phép tính. Giới hạn trie và gộp biến thể vẫn có hiệu lực độc lập.

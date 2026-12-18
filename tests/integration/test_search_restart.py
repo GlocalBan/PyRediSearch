@@ -88,3 +88,32 @@ async def test_noaccents_options_and_isolation() -> None:
                     await call("FT.SUGGEST", "ma", *options)
     finally:
         await server.close()
+
+
+async def test_work_limit_is_shared_by_exec_and_resets_for_next_request() -> None:
+    server = Server(Database(max_search_work=2))
+    port = await server.start()
+    try:
+        async with Redis(host="127.0.0.1", port=port, protocol=2) as r:
+            call: Callable[..., Awaitable[object]] = r.execute_command
+            for key in ("a", "b", "c"):
+                await call("FT.ADD", key, f"base {key}")
+            with pytest.raises(ResponseError, match="search work limit exceeded"):
+                await call("FT.SEARCH", "base", "LIMIT", 0, 1)
+            assert await call("FT.SEARCH", "a") == [1, b"a"]
+            async with r.pipeline() as pipe:
+                for term in ("a", "b", "c"):
+                    pipe.execute_command("FT.SEARCH", term)
+                pipe.set("after", "ok")
+                replies = await pipe.execute(raise_on_error=False)
+                assert replies[:2] == [[1, b"a"], [1, b"b"]]
+                assert isinstance(replies[2], ResponseError) and "work limit" in str(replies[2])
+                assert replies[3] is True
+            assert await r.get("after") == b"ok" and await call("PING")
+            assert await call("FT.SEARCH", "c") == [1, b"c"]
+            with pytest.raises(ResponseError, match="invalid search"):
+                await call("FT.SEARCH", "(")
+            info = await r.info()
+            assert info["max_search_work"] == info["search_limit_rejections"] == 2
+    finally:
+        await server.close()

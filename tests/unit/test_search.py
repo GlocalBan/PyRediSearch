@@ -301,3 +301,54 @@ def test_sparse_scores_respect_filters_and_fill_zero_score_slots() -> None:
     assert count == 98 and hits == [*exact, (bytes([3]), 0.0), (bytes([4]), 0.0)]
     assert idx.search(query, 1, 2, noaccents=True) == (98, exact[1:3])
     assert idx.search(query, 96, 10, noaccents=True) == (98, [(b"a", 0.0), (b"b", 0.0)])
+
+
+@pytest.mark.parametrize(
+    ("query", "budget", "fold"),
+    [
+        (b"common", 4, False),
+        (b"NOT blue", 4, False),
+        (b"red AND blue", 2 + 1 + 2, False),
+        (b"red OR blue", 4 + 3 + 6, False),
+        (b"red NOT blue", 4 + 1 + 1, False),
+        (b"common OR all", 4 + 8, False),
+        (b"NOT missing OR rare", 4 + 1, False),
+        (b"ma", 3 + 2, True),
+    ],
+)
+def test_search_work_boundaries(query: bytes, budget: int, fold: bool) -> None:
+    s = Store()
+    for i, words in enumerate(("red rare ma má", "red blue má", "blue", "green")):
+        s.put(bytes([i]), doc(f"common all {words}"))
+    idx = s.index
+    expected = idx.search(query, noaccents=fold)
+    with pytest.raises(SearchError, match="search work limit exceeded"):
+        idx.search(query, noaccents=fold, work=index.SearchWork(budget - 1))
+    assert idx.search(query, noaccents=fold, work=index.SearchWork(budget)) == expected
+    assert idx.search(query, noaccents=fold) == expected
+
+
+def test_search_work_charged_before_merged_ids_and_ranking() -> None:
+    s = Store()
+    for i in range(10):
+        s.put(bytes([i]), doc("ma má common"))
+    idx = s.index
+
+    class NoScan(dict[bytes, int]):
+        def items(self) -> Never:
+            raise AssertionError("ran ranking")
+
+        def values(self) -> Never:
+            raise AssertionError("scanned frequencies")
+
+        def copy(self) -> Never:
+            raise AssertionError("merged variants")
+
+    idx.postings = {term: NoScan(data) for term, data in idx.postings.items()}
+    for raw, fold in [(b"ma", True), (b"ma", False), (b"ma OR common", False)]:
+        with pytest.raises(SearchError, match="work limit"):
+            idx.search(raw, noaccents=fold, work=index.SearchWork(1))
+    assert idx.search(b"ma", 10, work=index.SearchWork(1)) == (10, [])
+    assert idx.search(b"ma AND missing", work=index.SearchWork(1)) == (0, [])
+    with pytest.raises(SearchError, match="work limit"):
+        idx.search(b"ma", 10, noaccents=True, work=index.SearchWork(19))

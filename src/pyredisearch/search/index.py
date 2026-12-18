@@ -23,6 +23,27 @@ MAX_SCORES = 65_536
 TOO_BROAD = "ERR accent expansion too broad"
 
 
+class SearchLimit(SearchError):
+    pass
+
+
+class SearchWork:
+    """Charge whole phases before walking IDs. One budget can span an EXEC."""
+
+    __slots__ = ("remaining",)
+
+    def __init__(self, maximum: int) -> None:
+        if maximum < 0:
+            raise ValueError("negative search work limit")
+        self.remaining: int | None = maximum or None
+
+    def charge(self, units: int) -> None:
+        if self.remaining is not None:
+            if units > self.remaining:
+                raise SearchLimit("ERR search work limit exceeded")
+            self.remaining -= units
+
+
 class Trie:
     __slots__ = ("children", "terminal")
 
@@ -126,19 +147,21 @@ class Index:
                 del self.postings[word]
                 self.trie.remove(word)
 
-    def _folded(self, words: set[str]) -> Postings:
+    def _folded(self, words: set[str], work: SearchWork) -> Postings:
         # Only traverse existing spellings. No extra index to maintain on expiry or replay.
         result: Postings = {}
         visits, remaining = MAX_VISITS, MAX_MERGE
-        for word in words:
+        for word in sorted(words):
             level, visits = self.trie.variants(word, visits)
             variants = [self.postings[key] for node, key in level if node.terminal]
             if len(variants) == 1:
                 result[word] = variants[0]
             elif variants:
-                remaining -= sum(map(len, variants))
+                size = sum(map(len, variants))
+                remaining -= size
                 if remaining < 0:
                     raise SearchError(TOO_BROAD)
+                work.charge(size)
                 # Bulk-copy disjoint spellings. Only shared IDs require summing tf.
                 variants.sort(key=len)
                 merged = variants.pop().copy()
@@ -151,7 +174,7 @@ class Index:
                 result[word] = merged
         return result
 
-    def _select(self, node: Expr, postings: Postings) -> tuple[IDs, bool]:
+    def _select(self, node: Expr, postings: Postings, work: SearchWork) -> tuple[IDs, bool]:
         """Return IDs and whether they are exclusions. Only the root needs a complement."""
         if isinstance(node, str):
             ids: IDs = postings.get(node, {}).keys()
@@ -159,25 +182,27 @@ class Index:
                 return set(), True
             return ids, False
         if isinstance(node, Not):
-            ids, excluded = self._select(node.child, postings)
+            ids, excluded = self._select(node.child, postings, work)
             if not excluded and len(ids) == len(self.docs):
                 return set(), False
             return ids, not excluded
 
         union = node.op == "OR"
-        left, invert_left = self._select(node.left, postings)
+        left, invert_left = self._select(node.left, postings, work)
         if not left:
             # Short-circuit the absorbing operand and skip the identity operand.
             if invert_left == union:
                 return left, invert_left
-            return self._select(node.right, postings)
-        right, invert_right = self._select(node.right, postings)
+            return self._select(node.right, postings, work)
+        right, invert_right = self._select(node.right, postings, work)
         if not right:
             return (right, invert_right) if invert_right == union else (left, invert_left)
         if invert_left == invert_right:
             # De Morgan swaps intersection and union for two exclusions.
             if union == invert_left:
+                work.charge(min(len(left), len(right)))
                 return left & right, invert_left
+            work.charge(len(left) + len(right))
             if isinstance(left, set):
                 left.update(right)
                 return left, invert_left
@@ -186,22 +211,32 @@ class Index:
         # A AND NOT B includes A - B. NOT A OR B excludes A - B.
         if invert_left != union:
             left, right = right, left
+        work.charge(len(left) + len(right))
         if len(left) < len(right):
             return {key for key in left if key not in right}, union
         return left - right, union
 
     def matches(self, node: Expr, postings: Postings | None = None) -> set[bytes]:
-        ids, excluded = self._select(node, self.postings if postings is None else postings)
+        ids, excluded = self._select(
+            node, self.postings if postings is None else postings, SearchWork(0)
+        )
         return self.docs.keys() - ids if excluded else set(ids)
 
     def search(
-        self, raw: bytes, offset: int = 0, count: int = 10, *, noaccents: bool = False
+        self,
+        raw: bytes,
+        offset: int = 0,
+        count: int = 10,
+        *,
+        noaccents: bool = False,
+        work: SearchWork | None = None,
     ) -> tuple[int, list[tuple[bytes, float]]]:
         if not (offset >= 0 and 1 <= count <= 100 and offset + count <= 1000):
             raise SearchError("ERR invalid LIMIT")
         query = Query(raw, noaccents=noaccents)
+        work = work or SearchWork(0)
         tree = query.root
-        postings = self.postings if query.folded is None else self._folded(query.folded)
+        postings = self.postings if query.folded is None else self._folded(query.folded, work)
         n = len(self.docs)
         if isinstance(tree, str):
             # A single posting list is already the exact result set. Walk it in
@@ -210,6 +245,9 @@ class Index:
             if not matches:
                 return 0, []
             df = len(matches)
+            if df <= offset:
+                return df, []
+            work.charge(df)
             factor = -math.log1p((n - df + 0.5) / (df + 0.5)) * 2.2
             scale = 0.9 * n / self.total
             lengths = self.lengths
@@ -221,7 +259,7 @@ class Index:
                 ),
             )
             return df, [(key, -score) for score, key in ranked[offset:]]
-        ids, excluded = self._select(tree, postings)
+        ids, excluded = self._select(tree, postings, work)
         total = n - len(ids) if excluded else len(ids)
         if total <= offset:
             return total, []
@@ -234,6 +272,8 @@ class Index:
             if posting:
                 df = len(posting)
                 weights.append((posting, math.log1p((n - df + 0.5) / (df + 0.5)) * 2.2))
+        # A complement can walk the whole corpus even when very few IDs survive.
+        work.charge(n if excluded else total)
         if not weights:
             # Without a matching positive term every score is zero. Only IDs break ties.
             keys = heapq.nsmallest(offset + count, candidates)
@@ -244,7 +284,11 @@ class Index:
         # If every positive term occurs once everywhere, BM25 decreases strictly
         # with document length. Score only the selected page, in the original order.
         limit = offset + count
-        if total == n and all(len(p) == n and sum(p.values()) == n for p, _ in weights):
+        entries = sum(len(posting) for posting, _ in weights)
+        pairs = total * len(weights)
+        sparse = min(total, entries) <= MAX_SCORES and entries * 3 <= pairs
+        work.charge(entries if sparse else pairs)
+        if total == n and entries == pairs and all(sum(p.values()) == n for p, _ in weights):
             page = heapq.nsmallest(limit, ((size, key) for key, size in lengths.items()))
             hits = []
             for size, key in page[offset:]:
@@ -256,8 +300,7 @@ class Index:
             return total, hits
 
         def scored() -> Iterator[tuple[float, bytes]]:
-            entries = sum(len(posting) for posting, _ in weights)
-            if min(total, entries) <= MAX_SCORES and entries * 3 <= total * len(weights):
+            if sparse:
                 # Sparse disjunctions: accumulate actual postings in stable term order.
                 scores: dict[bytes, float] = {}
                 for posting, weight in weights:

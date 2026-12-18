@@ -97,3 +97,24 @@ async def test_dashboard_reports_journal_failure_as_unavailable(
             assert response.status_code == 503
     finally:
         await server.close()
+
+
+async def test_dashboard_distinguishes_over_budget_from_backend_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = Database(max_search_work=1)
+    for key in (b"a", b"b"):
+        db.store.put(key, Value(b"common", True), replay=True)
+    server = Server(db)
+    port = await server.start()
+    monkeypatch.setenv("PYREDIS_HOST", "127.0.0.1")
+    monkeypatch.setenv("PYREDIS_PORT", str(port))
+    monkeypatch.delenv("PYREDIS_TOKEN_FILE", raising=False)
+    monkeypatch.delenv("PYREDIS_TLS_CA", raising=False)
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+            response = await http.post("/search", json={"q": "common"})
+            assert response.status_code == 422 and "quá rộng" in response.json()["detail"]
+            assert (await http.post("/search", json={"q": "other"})).status_code == 200
+    finally:
+        await server.close()
