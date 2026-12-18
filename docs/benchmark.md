@@ -89,7 +89,34 @@ Trên Linux, chạy thử nhanh với `uv run python -m benchmarks.soak --second
 
 Chương trình thay vòng 1.024 tài liệu, mỗi lần ghi tạo 32 từ riêng biệt. Mỗi lô gồm 16 lần ghi và một INFO, nghỉ 100 ms giữa các lô. Đỉnh số frame chờ và số byte chưa ghi chỉ tính trên các mẫu INFO trong khoảng vừa qua. RSS hiện tại đọc từ `/proc/<pid>/statm` của tiến trình máy chủ. Tốc độ tăng kích thước tệp là chênh lệch ròng, có thể âm sau thu gọn.
 
-Mỗi khoảng đo kiểm tra số khóa, tài liệu, từ và ID trả về cho từ đầu tiên của từng phiên bản còn sống. Sau đó yêu cầu BGREWRITEAOF nếu lượt trước đã xong và còn thời gian chạy. Khi hết thời gian, đo từ lúc yêu cầu dừng đến khi tiến trình thoát, sao chép nhật ký đã đóng, khởi động tiến trình mới từ bản sao, kiểm tra lại các điều kiện và kích thước tệp. Thời gian khởi động kết thúc khi nhận READY. Thử nghiệm này có dừng ghi trước khi sao lưu và không mô phỏng mất điện.
+Mỗi khoảng đo kiểm tra số khóa, tài liệu, từ và ID trả về cho từ đầu tiên của từng phiên bản còn sống. Sau đó yêu cầu BGREWRITEAOF nếu lượt trước đã xong và còn thời gian chạy. Khi hết thời gian, đo từ lúc yêu cầu dừng đến khi tiến trình thoát, sao chép nhật ký đã đóng, khởi động tiến trình mới từ bản sao, kiểm tra lại các điều kiện và nội dung tệp. Thời gian khởi động kết thúc khi nhận READY. Thử nghiệm này có dừng ghi trước khi sao lưu và không mô phỏng mất điện.
+
+Để giữ tệp khi tiến trình bị ngắt, chọn một thư mục **chưa tồn tại** trên ổ lưu trữ bền vững. Thư mục cha phải có sẵn. Ví dụ trên Linux, chạy từ thư mục dự án với đường dẫn nằm ngoài Git.
+
+```sh
+uv run python -m benchmarks.soak --seconds 900 --interval 30 --state-dir ../soak-01 > ../soak-01.log
+uv run python -m pyredisearch.backup check ../soak-01/soak.aof
+uv run python -m pyredisearch.backup check ../soak-01/soak.aof.copy
+```
+
+Thư mục mới chỉ cho chủ sở hữu truy cập. Mỗi lần đo cần một thư mục riêng. Chỉ kiểm tra tệp sau khi máy chủ đã dừng. Bản sao được tạo sau khi ghi xong. Chương trình so sánh SHA-256 của hai tệp sau phục hồi. Dòng JSON cuối có `verified_documents` và `sha256` khi thành công. Nếu bị ngắt giữa chừng, giữ nguyên bản gốc để kiểm tra phần đuôi. Không cộng thời gian giữa các lần chạy.
+
+### Kết quả 15 phút trên Linux x86-64
+
+Lượt độc lập tại `83e7823`, Python 3.13.5, `everysec`, 900 giây, lấy mẫu mỗi 30 giây. Đã [ghi lại 30 mẫu](benchmark-soak.csv). Phiên bản này dùng thư mục riêng do người chạy chuẩn bị. SHA-256 được đối chiếu riêng bằng `backup check`.
+
+| Phép đo | Kết quả |
+|---|---:|
+| Thời gian và số lần ghi | 900,084 giây, 135.456 lần |
+| Số yêu cầu thu gọn | 29 |
+| RSS thấp nhất và cao nhất | 38.486.016 – 40.550.400 byte |
+| Dung lượng logic tại cả 30 mẫu | 11.700.138 byte |
+| Kích thước AOF tại các mẫu | 2.639.954 – 3.210.268 byte |
+| Đỉnh hàng đợi quan sát được | 16 frame, 9.200 byte |
+| Dừng máy chủ | 164,567 ms |
+| Khởi động từ bản sao đến READY | 1.174,157 ms |
+
+RSS ở cả 10 mẫu cuối là 40.550.400 byte. Sau phục hồi có đủ 1.024 tài liệu và 32.768 từ. Hai tệp có cùng SHA-256 và kích thước 2.971.178 byte. Kết quả chỉ mô tả một lượt 15 phút với tải giới hạn, chưa đủ để kết luận về rò rỉ bộ nhớ khi chạy dài ngày.
 
 ## 8. Đồng bộ lại khi bỏ lỡ một giao dịch
 

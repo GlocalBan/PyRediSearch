@@ -1,6 +1,7 @@
 """Bounded write churn on a private Linux server, followed by a restore drill."""
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -99,19 +100,22 @@ def run(path: Path, seconds: int, interval: int, mode: str) -> None:
                 sleep(0.1)
         stopping = perf_counter()
     shutdown = perf_counter() - stopping
-    copy = path.with_suffix(".copy")
+    copy = path.with_name(path.name + ".copy")
     shutil.copyfile(path, copy)
     with (
         server(copy, mode) as (port, startup, _),
         Redis(host="127.0.0.1", port=port, protocol=2, socket_timeout=20) as restored,
     ):
         check(restored, writes)
-    if copy.stat().st_size != path.stat().st_size:
-        raise RuntimeError("recovery truncated the backup")
+    with path.open("rb") as original, copy.open("rb") as restored_log:
+        digest = hashlib.file_digest(original, "sha256").hexdigest()
+        if digest != hashlib.file_digest(restored_log, "sha256").hexdigest():
+            raise RuntimeError("restored log differs from original")
     print(
         json.dumps(
             {
                 "fsync": mode,
+                "sha256": digest,
                 "rewrites_requested": rewrites,
                 "shutdown_ms": round(shutdown * 1000, 3),
                 "restore_ms": round(startup * 1000, 3),
@@ -127,11 +131,21 @@ def main() -> None:
     parser.add_argument("--seconds", type=int, default=60)
     parser.add_argument("--interval", type=int, default=10)
     parser.add_argument("--fsync", choices=["always", "everysec", "no"], default="everysec")
+    parser.add_argument("--state-dir", type=Path, help="Keep journals in a new private directory")
     args = parser.parse_args()
     if min(args.interval, args.seconds) <= 0:
         parser.error("duration and interval must be positive")
+    if args.state_dir is not None:
+        try:
+            args.state_dir.mkdir(mode=0o700)
+        except FileExistsError:
+            parser.error("state directory already exists")
+        except OSError as exc:
+            parser.error(str(exc))
+        run(args.state_dir / "soak.aof", args.seconds, args.interval, args.fsync)
+        return
     with tempfile.TemporaryDirectory() as temp:
-        run(Path(temp) / "log", args.seconds, args.interval, args.fsync)
+        run(Path(temp) / "soak.aof", args.seconds, args.interval, args.fsync)
 
 
 if __name__ == "__main__":
