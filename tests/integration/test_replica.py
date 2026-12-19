@@ -46,10 +46,19 @@ async def test_snapshot_delta_expiry_and_reconnect(tmp_path: Path, dedicated: bo
             assert await read("FT.SEARCH", "co so", "NOACCENTS") == [1, b"d1"]
             with pytest.raises(ReadOnlyError):
                 await b.set("never", b"no")
+            for cmd in ("GETDEL", "GETEX"):
+                with pytest.raises(ReadOnlyError):
+                    await read(cmd, "keep")
+            await a.set("once", "v")
+            assert await a.getdel("once") == b"v"
+            assert await a.getex("keep", ex=60) == b"before"
+            await eventually(lambda: repl.offset == primary.db.replication.offset)
+            assert await b.get("once") is None
+            assert await read("PEXPIRETIME", "keep") == await write("PEXPIRETIME", "keep")
             await write("FT.ADD", "d2", "dữ liệu")
             await a.delete("d1")
             await a.set("short", "bye", px=100)
-            await eventually(lambda: repl.deltas >= 3)
+            await eventually(lambda: repl.offset == primary.db.replication.offset)
             assert await read("FT.SEARCH", "cơ") == [0]
             assert await read("FT.SEARCH", "dữ") == [1, b"d2"]
             await asyncio.sleep(0.15)

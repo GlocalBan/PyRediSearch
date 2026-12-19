@@ -111,12 +111,12 @@ class Store:
                 self._remove(node, track=False)
                 self.expired += 1
 
-    def get(self, key: bytes, *, touch: bool = False) -> Value | None:
+    def get(self, key: bytes, *, touch: bool = False, now: int | None = None) -> Value | None:
         node = self.nodes.get(key)
         if node is None:
             return None
         value = node.value
-        if value.until and value.until <= self.clock():
+        if value.until and value.until <= (self.clock() if now is None else now):
             self._remove(node, track=False)
             self.expired += 1
             return None
@@ -125,18 +125,19 @@ class Store:
             node.append_to(self.root)
         return value
 
-    def delete(self, key: bytes) -> bool:
-        if self.get(key) is None:
+    def delete(self, key: bytes, *, now: int | None = None) -> bool:
+        if self.get(key, now=now) is None:
             return False
         self._remove(self.nodes[key], track=True)
         return True
 
-    def expire(self, key: bytes, until: int | None) -> bool:
+    def expire(self, key: bytes, until: int | None, *, now: int | None = None) -> bool:
         """Set an absolute deadline, or remove the timer when given None."""
-        value = self.get(key)
+        now = self.clock() if now is None else now
+        value = self.get(key, now=now)
         if value is None or (until is None and not value.until):
             return False
-        if until is not None and until <= self.clock():
+        if until is not None and until <= now:
             self._remove(self.nodes[key], track=True)
             return True
         node = self.nodes[key]

@@ -84,6 +84,9 @@ async def test_conditional_set_replay_and_absolute_deadlines(tmp_path: Path) -> 
                     await call("FT.ADD", "doc", "Hà Nội", "PX", 90)
                     with pytest.raises(ResponseError, match="WRONGTYPE"):
                         await client.set("doc", "new", get=True, nx=True)
+                    for request in (("GETEX", "doc", "PERSIST"), ("GETDEL", "doc")):
+                        with pytest.raises(ResponseError, match="WRONGTYPE"):
+                            await call(*request)
                     assert await call("FT.SEARCH", "nội") == [1, b"doc"]
                     assert await client.set("doc", "new", xx=True, keepttl=True)
                 assert await client.get("key") == b"new"
@@ -184,5 +187,70 @@ async def test_persist_clears_old_timers_and_survives_replay(tmp_path: Path) -> 
                 assert await client.ttl("doc") == -1
                 assert await call("PEXPIRETIME", "doc") == -1
                 assert await call("FT.SEARCH", "ha noi", "NOACCENTS") == [1, b"doc"]
+        finally:
+            await server.close()
+
+
+@pytest.mark.parametrize(
+    ("options", "after"),
+    [
+        ((b"GETDEL", b"k"), None),
+        ((b"GETEX", b"k", b"persist"), Value(b"v")),
+        ((b"GETEX", b"k", b"px", b"20"), Value(b"v", until=120)),
+        ((b"GETEX", b"k", b"EX", b"1"), Value(b"v", until=1100)),
+        ((b"GETEX", b"k", b"EXAT", b"1"), Value(b"v", until=1000)),
+        ((b"GETEX", b"k", b"PXAT", b"100"), None),
+    ],
+)
+def test_get_and_mutate_uses_one_instant(options: tuple[bytes, ...], after: Value | None) -> None:
+    ticks = iter(range(100, 110))
+    db = Database(Store(clock=lambda: next(ticks)))
+    db.store.put(b"k", Value(b"v", until=101), replay=True)
+    assert db.execute(Session(), options) == bulk(b"v")
+    assert db.store.take_changes() == ((b"k", after),)
+    assert db.store.get(b"k") == after
+
+
+def test_getex_invalid_and_read_only_forms_leave_no_effect() -> None:
+    db = Database(Store(clock=lambda: 10))
+    watcher, writer = Session(), Session()
+    db.store.put(b"k", Value(b""), replay=True)
+    assert db.execute(watcher, (b"WATCH", b"k")) == OK
+    for options in ((b"EX",), (b"PX", b"0"), (b"EXAT", b"-1"), (b"PERSIST", b"1"), (b"NX",)):
+        for key in (b"k", b"missing"):
+            assert db.execute(writer, (b"GETEX", key, *options)).startswith(b"-ERR")
+    for valid in ((), (b"PERSIST",)):
+        assert db.execute(writer, (b"GETEX", b"k", *valid)) == bulk(b"")
+    for cmd in (b"GETEX", b"GETDEL"):
+        assert db.execute(writer, (cmd, b"missing")) == NIL
+    assert not db.store.take_changes() and not watcher.dirty
+    assert db.execute(writer, (b"GETDEL", b"k")) == bulk(b"")
+    assert watcher.dirty
+
+
+async def test_getex_getdel_transaction_and_replay(tmp_path: Path) -> None:
+    now = 100
+
+    def clock() -> int:
+        return now
+
+    for restart in (False, True):
+        server = Server(Database(Store(clock=clock), Journal(tmp_path / "db", "always")))
+        port = await server.start()
+        try:
+            async with Redis(host="127.0.0.1", port=port, protocol=2) as client:
+                if not restart:
+                    await client.set("k", b"\xff")
+                    await client.set("once", b"value")
+                    async with client.pipeline() as pipe:
+                        pipe.getex("k", px=40)
+                        pipe.getdel("once")
+                        pipe.getdel("once")
+                        assert await pipe.execute() == [b"\xff", b"value", None]
+                    assert server.db.replication.offset == 3
+                    now += 10
+                assert await client.get("k") == b"\xff"
+                assert await client.pttl("k") == 30
+                assert await client.get("once") is None
         finally:
             await server.close()

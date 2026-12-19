@@ -27,6 +27,8 @@ Chấp nhận dòng CRLF rỗng giữa các frame để nhận ECHO cuối của
 | `PING [message]`, `ECHO value`, `QUIT` | `+PONG` hoặc bulk, bulk, `+OK` rồi đóng |
 | `SET key value [NX hoặc XX] [GET] [EX s, PX ms, EXAT s, PXAT ms hoặc KEEPTTL]` | `+OK` nếu ghi, null bulk nếu không đạt điều kiện. Với GET trả về giá trị chuỗi trước lệnh |
 | `GET key` | bulk, `$-1` khi vắng, `-WRONGTYPE` cho document |
+| `GETDEL key` | Trả chuỗi rồi xóa khóa trong cùng một lệnh |
+| `GETEX key [EX s, PX ms, EXAT s, PXAT ms hoặc PERSIST]` | Trả chuỗi và đặt hoặc bỏ hạn. Không có tùy chọn thì giữ nguyên hạn |
 | `DEL key [key …]`, `EXISTS key [key …]` | số nguyên. DEL chỉ đếm một lần mỗi key thực sự xóa |
 | `EXPIRE key s [điều kiện]`, `PEXPIRE key ms [điều kiện]` | Đặt thời lượng theo giây hoặc mili giây |
 | `EXPIREAT key s [điều kiện]`, `PEXPIREAT key ms [điều kiện]` | Đặt mốc Unix theo giây hoặc mili giây |
@@ -52,6 +54,8 @@ Các tùy chọn [SET](https://redis.io/docs/latest/commands/set/) không phân 
 - `GET` trả về chuỗi cũ kể cả khi không ghi, hoặc null bulk khi khóa vắng. Nếu giá trị cũ là tài liệu, trả WRONGTYPE và giữ nguyên chỉ mục. Không dùng GET thì SET có thể thay tài liệu bằng chuỗi.
 - `EX` và `PX` tính từ thời điểm thực thi theo giây và mili giây. `EXAT` và `PXAT` là mốc Unix theo cùng đơn vị. Khi đạt điều kiện với mốc đã qua, xóa giá trị cũ. `KEEPTTL` giữ nguyên hạn tuyệt đối của khóa cũ. Không đặt tùy chọn thời hạn thì khóa mới không hết hạn.
 - Trong MULTI, kiểm tra điều kiện tại EXEC. AOF và bản sao chỉ nhận hiệu ứng cuối, không đánh giá lại điều kiện hay cộng thêm thời gian khi phục hồi.
+
+GETDEL và GETEX đều cần quyền ghi, kể cả GETEX không có tùy chọn. Khóa vắng trả null bulk, tài liệu trả WRONGTYPE. GETEX nhận thời gian dương như SET. Khi mốc tuyệt đối đã qua, lệnh vẫn trả chuỗi trước khi xóa. Mỗi lệnh dùng cùng một thời điểm để đọc và cập nhật. Chỉ hiệu ứng ghi thực tế mới vào AOF và luồng nhân bản.
 
 ## Thay đổi hạn dùng
 

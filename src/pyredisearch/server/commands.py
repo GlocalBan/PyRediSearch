@@ -44,6 +44,8 @@ ARITIES = {
     b"FT.SUGGEST": (1, 3),
     b"SET": (2, 6),
     b"GET": (1, 1),
+    b"GETDEL": (1, 1),
+    b"GETEX": (1, 3),
     b"DEL": (1, 255),
     b"EXISTS": (1, 255),
     **dict.fromkeys(EXPIRE_UNITS, (2, 3)),
@@ -61,7 +63,7 @@ ARITIES = {
     b"SUBSCRIBE": (1, 255),
     b"UNSUBSCRIBE": (0, 255),
 }
-WRITES = {b"FT.ADD", b"FT.DEL", b"SET", b"PERSIST", b"DEL", *EXPIRE_UNITS}
+WRITES = {b"FT.ADD", b"FT.DEL", b"SET", b"GETDEL", b"GETEX", b"PERSIST", b"DEL", *EXPIRE_UNITS}
 
 
 READ_COMMANDS = {
@@ -155,13 +157,15 @@ class Database:
         self.metrics = Metrics()
         self.replication = Replication(self)
 
-    def deadline(self, duration: bytes, unit: bytes, *, positive: bool = False) -> int:
+    def deadline(
+        self, duration: bytes, unit: bytes, *, positive: bool = False, now: int | None = None
+    ) -> int:
         amount = number(duration)
         if positive and amount <= 0:
             raise CommandError("ERR invalid expire time")
         result = amount * (1000 if unit in (b"EX", b"EXAT") else 1)
         if unit in (b"EX", b"PX"):
-            result += self.store.clock()
+            result += self.store.clock() if now is None else now
         if not -(1 << 63) <= result < 1 << 63:
             raise CommandError("ERR invalid expire time")
         return result
@@ -467,11 +471,26 @@ class Database:
                     until = self.deadline(args[3], unit, positive=True)
                 s.put(args[0], Value(args[1], True, until))
                 return OK
-            case b"GET":
-                value = s.get(args[0], touch=True)
-                if value and value.doc:
+            case b"GET" | b"GETEX" | b"GETDEL":
+                key = args[0]
+                now = s.clock() if cmd != b"GET" else None
+                deadline = None
+                if len(args) > 1:
+                    unit = args[1].upper()
+                    if len(args) == 3 and unit in EXPIRE_UNITS.values():
+                        deadline = self.deadline(args[2], unit, positive=True, now=now)
+                    elif len(args) != 2 or unit != b"PERSIST":
+                        raise CommandError(SYNTAX)
+                value = s.get(key, touch=True, now=now)
+                if value is None:
+                    return NIL
+                if value.doc:
                     raise CommandError(WRONG_TYPE)
-                return bulk(value.data if value else None)
+                if cmd == b"GETDEL":
+                    s.delete(key, now=now)
+                elif len(args) > 1:
+                    s.expire(key, deadline, now=now)
+                return bulk(value.data)
             case b"DEL":
                 return integer(sum(s.delete(key) for key in args))
             case b"EXISTS":
