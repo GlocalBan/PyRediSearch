@@ -59,6 +59,8 @@ GETDEL và GETEX đều cần quyền ghi, kể cả GETEX không có tùy chọ
 
 ## Thay đổi hạn dùng
 
+SET, các lệnh đặt và đọc hạn, DEL và EXISTS lấy một mốc thời gian cho mỗi lệnh. Kể cả khi đồng hồ chuyển sang mili giây kế tiếp, mọi khóa trong cùng lệnh đều xét hạn tại mốc đó.
+
 Bốn lệnh [đặt hạn](https://redis.io/docs/latest/commands/expire/) nhận tối đa một điều kiện. `NX` cần khóa đang tồn tại và chưa có hạn, `XX` cần khóa đang có hạn. `GT` chỉ cho phép dời hạn muộn hơn, `LT` chỉ cho phép dời hạn sớm hơn. Khi so sánh, khóa chưa có hạn được xem là sống vô thời hạn. Hai mốc bằng nhau không thỏa GT hoặc LT.
 
 Trả 0 khi khóa không tồn tại hoặc không thỏa điều kiện, trả 1 khi đã đặt hạn hoặc xóa khóa vì hạn mới đã đến. `PERSIST` bỏ hạn, giữ nguyên giá trị và chỉ mục. Lệnh không đổi hạn do điều kiện không thỏa không sinh hiệu ứng AOF và không làm bẩn WATCH. Các lệnh này áp dụng cho cả chuỗi lẫn tài liệu.

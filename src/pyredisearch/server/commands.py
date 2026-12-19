@@ -175,6 +175,7 @@ class Database:
         if len(args) == 2:
             self.store.put(key, Value(data))
             return OK
+        now = self.store.clock()
         condition = b""
         keep = get = False
         until = 0
@@ -191,31 +192,32 @@ class Database:
                 duration = next(options, None)
                 if duration is None:
                     raise CommandError(SYNTAX)
-                until = self.deadline(duration, option, positive=True)
+                until = self.deadline(duration, option, positive=True, now=now)
             else:
                 raise CommandError(SYNTAX)
 
-        old = self.store.get(key) if condition or keep or get else None
+        old = self.store.get(key, now=now) if condition or keep or get else None
         if get and old and old.doc:
             raise CommandError(WRONG_TYPE)
         if (condition == b"NX" and old) or (condition == b"XX" and not old):
             return bulk(old.data) if get and old else NIL
         if keep and old:
             until = old.until
-        if until and until <= self.store.clock():
-            self.store.delete(key)
+        if until and until <= now:
+            self.store.delete(key, now=now)
         else:
             self.store.put(key, Value(data, until=until))
         return bulk(old.data if old else None) if get else OK
 
     def expire(self, cmd: bytes, args: Request) -> bytes:
         key = args[0]
-        until = self.deadline(args[1], EXPIRE_UNITS[cmd])
+        now = self.store.clock()
+        until = self.deadline(args[1], EXPIRE_UNITS[cmd], now=now)
         if len(args) == 3:
             option = args[2].upper()
             if option not in (b"NX", b"XX", b"GT", b"LT"):
                 raise CommandError(SYNTAX)
-            current = self.store.get(key)
+            current = self.store.get(key, now=now)
             if current is None:
                 return integer(0)
             old = current.until
@@ -227,7 +229,7 @@ class Database:
                 or (option == b"LT" and old and until >= old)
             ):
                 return integer(0)
-        return integer(int(self.store.expire(key, until)))
+        return integer(int(self.store.expire(key, until, now=now)))
 
     def info(self) -> bytes:
         s = self.store
@@ -492,17 +494,20 @@ class Database:
                     s.expire(key, deadline, now=now)
                 return bulk(value.data)
             case b"DEL":
-                return integer(sum(s.delete(key) for key in args))
+                now = s.clock()
+                return integer(sum(s.delete(key, now=now) for key in args))
             case b"EXISTS":
-                return integer(sum(s.get(key) is not None for key in args))
+                now = s.clock()
+                return integer(sum(s.get(key, now=now) is not None for key in args))
             case _ if cmd in EXPIRE_UNITS:
                 return self.expire(cmd, args)
             case b"PERSIST":
                 return integer(int(s.expire(args[0], None)))
             case _ if cmd in TTL_READS:
-                value = s.get(args[0])
+                now = s.clock()
+                value = s.get(args[0], now=now)
                 if not value or not value.until:
                     return integer(-1 if value else -2)
-                ms = value.until if cmd.endswith(b"TIME") else max(0, value.until - s.clock())
+                ms = value.until if cmd.endswith(b"TIME") else value.until - now
                 return integer(ms if cmd.startswith(b"P") else (ms + 500) // 1000)
         return error(SYNTAX)

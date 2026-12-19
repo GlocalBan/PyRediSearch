@@ -254,3 +254,36 @@ async def test_getex_getdel_transaction_and_replay(tmp_path: Path) -> None:
                 assert await client.get("once") is None
         finally:
             await server.close()
+
+
+@pytest.mark.parametrize(
+    ("request_args", "reply", "expected"),
+    [
+        (
+            (b"SET", b"k", b"new", b"XX", b"GET", b"PX", b"20"),
+            bulk(b"old"),
+            Value(b"new", until=120),
+        ),
+        ((b"SET", b"k", b"new", b"KEEPTTL"), OK, Value(b"new", until=101)),
+        ((b"PEXPIRE", b"k", b"20", b"GT"), b":1\r\n", Value(b"old", until=120)),
+        ((b"PEXPIRE", b"k", b"20"), b":1\r\n", Value(b"old", until=120)),
+        ((b"PTTL", b"k"), b":1\r\n", None),
+    ],
+)
+def test_ttl_conditions_and_writes_share_one_instant(
+    request_args: tuple[bytes, ...], reply: bytes, expected: Value | None
+) -> None:
+    ticks = iter(range(100, 110))
+    db = Database(Store(clock=lambda: next(ticks)))
+    db.store.put(b"k", Value(b"old", until=101), replay=True)
+    assert db.execute(Session(), request_args) == reply
+    assert db.store.take_changes() == (((b"k", expected),) if expected else ())
+
+
+@pytest.mark.parametrize("cmd", [b"EXISTS", b"DEL"])
+def test_multi_key_expiry_uses_one_instant(cmd: bytes) -> None:
+    ticks = iter(range(100, 110))
+    db = Database(Store(clock=lambda: next(ticks)))
+    for key in (b"a", b"b"):
+        db.store.put(key, Value(b"v", until=101), replay=True)
+    assert db.execute(Session(), (cmd, b"a", b"b")) == b":2\r\n"
