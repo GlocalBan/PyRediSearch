@@ -211,7 +211,8 @@ class Store:
         if (old := self.nodes.get(key)) is not None:
             self._remove(old, track=False)
         if not replay:
-            self._reserve(cost, now=now)
+            if self.used + cost > self.budget:
+                self._reserve(cost, now=now)
             self.changes[key] = value
         node = Node(key, value, cost)
         node.append_to(self.root)
@@ -223,6 +224,13 @@ class Store:
         self.invalidate(key)
 
     def apply(self, effects: Effects, *, check_budget: bool = False) -> None:
+        # The common single permanent string in an AOF needs neither a clock
+        # sample nor document analysis. Replica admission still checks net cost.
+        if not check_budget and len(effects) == 1:
+            key, value = effects[0]
+            if value is not None and not value.doc and not value.until:
+                self._put(key, value, None, replay=True)
+                return
         now = self.clock()
         # Validate the entire frame before mutation. An identical live document has
         # already passed analysis and its index and memory charge are still valid.

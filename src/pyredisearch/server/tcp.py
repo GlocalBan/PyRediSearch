@@ -200,13 +200,12 @@ class Server:
                                 await self.db.replication.stream(reader, writer, request[1:])
                                 return
                             first = False
+                            command = request[0].upper()
                             pubsub = False
                             if log:
                                 requests += 1
-                                command = request[0].upper()
                                 diagnostic = command in DIAGNOSTICS
                                 pubsub = command in PUBSUB
-                                del command
                                 if pubsub:
                                     # Delivery cannot be undone. Resolve prior writes before
                                     # publishing or making a subscription visible to peers.
@@ -217,10 +216,12 @@ class Server:
                                     self.db.sessions.disconnect(client)
                                     if not diagnostic:
                                         out.extend(MISCONF)
+                                        del command
                                         continue
                                 elif not diagnostic:
                                     needs_barrier = not pubsub
-                            reply = self.db.reply(client, request)
+                            reply = self.db.reply(client, command, request[1:])
+                            del command
                             if isinstance(reply, bytes):
                                 out.extend(reply)
                             else:

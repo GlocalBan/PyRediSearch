@@ -211,3 +211,17 @@ Chạy `uv run python -m benchmarks.term` trên Python 3.13.5 với 20.000 tài 
 | rare | 200 | 36,775 | 25,132 | 1,792 |
 
 Khi từ xuất hiện đúng một lần trong từng tài liệu khớp, điểm BM25 giảm theo độ dài tài liệu. Với từ có ít nhất 128 tài liệu khớp, máy chủ kiểm tra điều kiện này rồi chọn trang theo độ dài và ID trước khi tính điểm. Trường hợp `other` có tần suất khác nhau nên vẫn tính điểm trên mọi tài liệu khớp. Thời gian đo của trường hợp này tăng khoảng 1,4%. Truy vấn `LIMIT 0 0` không xếp hạng. Trong bảng, mỗi từ đã có danh sách ID riêng nên chỉ cần đọc độ dài. Biểu thức Boolean và gộp nhiều cách viết khi tìm không dấu vẫn có thể cần duyệt tập ID.
+
+## Đo lại với fsync always ngày 20/12/2026
+
+Chạy `uv run python -m benchmarks.run --fsync always --runs 3` trên cùng máy Linux, Python 3.13.5, filesystem ext4, qua TCP loopback. So sánh [mốc 573d0da](benchmark-always-base.json) và [bản đã tối ưu xử lý lệnh](benchmark-always.json). Tệp `benchmarks/run.py` giống nhau ở hai lần đo. Mỗi lượt KV có 50 kết nối, 51.200 lệnh chia đều SET và GET. Bảng dùng trung vị của ba lượt cho từng chỉ số. p95 và p99 tính bằng ms của cả lô.
+
+| Pipeline | Lệnh/s trước | Lệnh/s sau | p95 trước | p95 sau | p99 trước | p99 sau |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 31.498 | 34.201 | 2,323 | 2,098 | 3,899 | 3,273 |
+| 4 | 72.667 | 71.234 | 3,541 | 4,080 | 5,985 | 4,880 |
+| 16 | 96.959 | 97.115 | 10,326 | 11,432 | 25,508 | 23,736 |
+
+Ở pipeline 4, thông lượng giảm khoảng 2%. p95 của lô 4 và 16 tăng dù p99 giảm. Thời gian trung vị khởi động và phát lại 100.000 bản ghi tăng từ 383,0 lên 392,9 ms. Ba lượt trên máy dùng chung chưa đủ để tách ảnh hưởng của lịch CPU, cache hệ điều hành và độ trễ thiết bị.
+
+Phần tìm kiếm dùng một client, 50.000 tài liệu, 10 lượt làm nóng và 120 mẫu cho mỗi câu hỏi. Truy vấn `python` khớp cả 50.000 tài liệu và lấy 10 kết quả có điểm. p95 giảm từ 13,595 xuống 4,555 ms. Đây là trường hợp mỗi tài liệu chứa từ đó đúng một lần. Xem mục trên để đối chiếu với tần suất thay đổi.

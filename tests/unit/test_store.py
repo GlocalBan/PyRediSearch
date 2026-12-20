@@ -154,3 +154,20 @@ def test_retiming_is_atomic_with_other_effects_and_respects_types() -> None:
     assert set(store.index.docs) == {b"b"}
     store.apply(((b"b", Value(b"cloud", True, 10)),), check_budget=True)
     assert not store.index.docs and not store.timed
+
+
+def test_replay_permanent_string_replaces_document_without_sampling_clock() -> None:
+    def unexpected() -> int:
+        raise AssertionError("permanent string replay does not need the clock")
+
+    store = Store(clock=unexpected)
+    store.put(b"old", Value(b"cloud", True, until=100), replay=True)
+    store.put(b"keep", Value(b"v"), replay=True)
+    store.apply(((b"old", Value(b"cloud")),))
+    assert list(store.items()) == [(b"keep", Value(b"v")), (b"old", Value(b"cloud"))]
+    assert not store.index.docs and not store.index.postings and not store.timers
+    assert not store.changes and not store.timed
+    store.clock = lambda: 101
+    store.budget = store.used
+    with pytest.raises(ValueError, match="insufficient replica memory"):
+        store.apply(((b"extra", Value(b"x")),), check_budget=True)

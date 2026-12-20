@@ -158,7 +158,9 @@ def validate(cmd: bytes, args: Request) -> None:
         elif cmd in {b"DEL", b"EXISTS", b"WATCH", b"MGET"}:
             keys = args
         else:
-            keys = args[:1]
+            if len(args[0]) > 1024:
+                raise CommandError("ERR key too long")
+            return
         if any(len(key) > 1024 for key in keys):
             raise CommandError("ERR key too long")
 
@@ -367,13 +369,13 @@ class Database:
 
     def execute(self, client: Session, request: Request) -> bytes:
         """Return contiguous RESP bytes for in-process callers."""
-        result = self.reply(client, request)
+        result = self.reply(client, request[0].upper(), request[1:])
         return result if isinstance(result, bytes) else b"".join(result)
 
-    def reply(self, client: Session, request: Request) -> Reply:
+    def reply(self, client: Session, cmd: bytes, args: Request) -> Reply:
+        """Dispatch an uppercased command after the transport checked journal state."""
         start = time.perf_counter_ns()
         self.commands += 1
-        cmd, args = request[0].upper(), request[1:]
         try:
             if cmd == b"AUTH":
                 return self._authenticate(client, args)
@@ -487,6 +489,28 @@ class Database:
         s = self.store
         now: int | None
         match cmd:
+            case b"SET":
+                return self.set_string(args)
+            case b"GET" | b"GETEX" | b"GETDEL":
+                key = args[0]
+                now = s.clock() if cmd != b"GET" else None
+                deadline = None
+                if len(args) > 1:
+                    unit = args[1].upper()
+                    if len(args) == 3 and unit in EXPIRE_UNITS.values():
+                        deadline = self.deadline(args[2], unit, positive=True, now=now)
+                    elif len(args) != 2 or unit != b"PERSIST":
+                        raise CommandError(SYNTAX)
+                value = s.get(key, touch=True, now=now)
+                if value is None:
+                    return NIL
+                if value.doc:
+                    raise CommandError(WRONG_TYPE)
+                if cmd == b"GETDEL":
+                    s.delete(key, now=now)
+                elif len(args) > 1:
+                    s.expire(key, deadline, now=now)
+                return bulk_reply(value.data)
             case b"REPLICAOF":
                 if args[0] != b"127.0.0.1":
                     raise CommandError("ERR runtime REPLICAOF only permits loopback")
@@ -553,8 +577,6 @@ class Database:
                 if value and not value.doc:
                     raise CommandError(WRONG_TYPE)
                 return integer(int(s.delete(args[0], now=now)))
-            case b"SET":
-                return self.set_string(args)
             case _ if cmd in COUNTERS:
                 return self.counter(cmd, args)
             case b"MGET":
@@ -574,26 +596,6 @@ class Database:
                     until = self.deadline(args[3], unit, positive=True, now=now)
                 s.put(args[0], Value(args[1], True, until), now=now)
                 return OK
-            case b"GET" | b"GETEX" | b"GETDEL":
-                key = args[0]
-                now = s.clock() if cmd != b"GET" else None
-                deadline = None
-                if len(args) > 1:
-                    unit = args[1].upper()
-                    if len(args) == 3 and unit in EXPIRE_UNITS.values():
-                        deadline = self.deadline(args[2], unit, positive=True, now=now)
-                    elif len(args) != 2 or unit != b"PERSIST":
-                        raise CommandError(SYNTAX)
-                value = s.get(key, touch=True, now=now)
-                if value is None:
-                    return NIL
-                if value.doc:
-                    raise CommandError(WRONG_TYPE)
-                if cmd == b"GETDEL":
-                    s.delete(key, now=now)
-                elif len(args) > 1:
-                    s.expire(key, deadline, now=now)
-                return bulk_reply(value.data)
             case b"DEL":
                 now = s.clock()
                 return integer(sum(s.delete(key, now=now) for key in args))
