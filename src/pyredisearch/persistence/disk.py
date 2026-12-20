@@ -12,7 +12,7 @@ from typing import BinaryIO
 
 from pyredisearch.persistence.codec import HEADER, MAGIC, CorruptLog, decode, encode, unpack_header
 from pyredisearch.search.query import SearchError
-from pyredisearch.storage.store import Store, Value
+from pyredisearch.storage.store import ExpiredDocuments, Store, Value
 
 type Snapshot = tuple[tuple[bytes, Value], ...]
 
@@ -102,6 +102,7 @@ def replay(
         raise CorruptLog("bad AOF magic or version")
     if on_bytes is not None:
         on_bytes(magic)
+    expired = ExpiredDocuments()
     while True:
         start = stream.tell()
         raw = stream.read(HEADER.size)
@@ -114,7 +115,7 @@ def replay(
         if len(payload) != n:
             break
         try:
-            store.apply(decode(payload, crc))
+            store.apply(decode(payload, crc), expired=expired)
         except SearchError as exc:
             raise CorruptLog(f"invalid document at byte {start}") from exc
         if on_bytes is not None:

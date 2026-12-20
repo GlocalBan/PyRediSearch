@@ -179,7 +179,7 @@ Khi mọi từ có điểm đều xuất hiện đúng một lần trong mọi t
 
 ## Phát lại nhiều lần thay đổi TTL trên cùng tài liệu
 
-Chạy `uv run python -m benchmarks.expiry_replay`. Mỗi lượt giải mã 256 frame AOF, mỗi frame 7.090 byte, cùng tài liệu 512 từ khác nhau và hạn tuyệt đối tăng dần. Phép đo gồm đọc header, kiểm tra CRC, giải mã và áp dụng vào Store. Chế độ replica kiểm tra thêm ngân sách bộ nhớ. Sau mỗi lượt, kiểm tra nội dung, thời hạn và việc dọn chỉ mục khi hết hạn.
+Chạy `uv run python -m benchmarks.expiry_replay`. Với tài liệu còn hạn, mỗi lượt giải mã 256 frame AOF, mỗi frame 7.090 byte, cùng tài liệu 512 từ khác nhau và hạn tuyệt đối tăng dần. Phép đo gồm đọc header, kiểm tra CRC, giải mã và áp dụng vào Store. Chế độ replica kiểm tra thêm ngân sách bộ nhớ. Sau mỗi lượt, kiểm tra nội dung, thời hạn và việc dọn chỉ mục khi hết hạn.
 
 | Trung vị 3 lượt trên cùng máy, Python 3.13.5 | Trước (µs/frame) | Tái sử dụng chỉ mục (µs/frame) |
 |---|---:|---:|
@@ -187,6 +187,8 @@ Chạy `uv run python -m benchmarks.expiry_replay`. Mỗi lượt giải mã 256
 | AOF | 1.279,286 | 5,762 |
 
 Mốc trước là `6606c9a`. Chỉ tận dụng chỉ mục khi cả hai giá trị đều là tài liệu còn hạn với nội dung trùng từng byte. Kết quả đo riêng chi phí CPU trong bộ nhớ, không bao gồm TCP, đọc đĩa hay fsync. Dung lượng trên đường truyền và trong AOF vẫn như cũ.
+
+Cùng lệnh trên còn đo `expired-aof` bằng cách phát lại 1.024 frame trong bộ nhớ với đồng hồ cố định sau hạn cuối. Trên cùng máy, trung vị ba lượt giảm từ 390,028 µs/frame ở `121308f` xuống 5,891 µs/frame. Mỗi lần phục hồi chỉ giữ nội dung của tài liệu hết hạn vừa kiểm tra thành công, tối đa 64 KiB. Nội dung trùng từng byte có thể dùng lại kết quả kiểm tra. Từng frame vẫn được kiểm tra CRC và cấu trúc. Lợi ích này phụ thuộc vào mức độ lặp nội dung trong nhật ký.
 
 ## Bộ nhớ khi trả kết quả giao dịch lớn
 

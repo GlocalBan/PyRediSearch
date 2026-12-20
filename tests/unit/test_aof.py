@@ -704,3 +704,36 @@ def test_large_transaction_preserves_frame_and_checksums_bodies_in_place(
     assert encode(effects) == HEADER.pack(len(payload), len(payload) ^ MASK, crc) + payload
     assert seen == [a, b]
     assert decode(payload, crc) == effects
+
+
+def test_expired_documents_reuse_only_verified_bytes_within_one_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from collections import Counter
+
+    from pyredisearch.search.query import analyze
+
+    calls: list[bytes] = []
+
+    def count(data: bytes) -> Counter[str]:
+        calls.append(data)
+        return analyze(data)
+
+    monkeypatch.setattr("pyredisearch.storage.store.analyze", count)
+    path = tmp_path / "db"
+    body = "tiếng Việt".encode()
+    frames = b"".join(encode(((b"k", Value(body, True, i)),)) for i in range(1, 101))
+    invalid = b"\xff" + body[1:]
+    bad = encode(((b"guard", None), (b"k", Value(invalid, True, 100))))
+    path.write_bytes(MAGIC + frames + bad)
+    for _ in range(2):
+        store = Store(clock=lambda: 100)
+        store.put(b"guard", Value(b"original"), replay=True)
+        store.put(b"k", Value(b"old"), replay=True)
+        with path.open("r+b") as stream, pytest.raises(CorruptLog, match="invalid document"):
+            replay(stream, store)
+        assert list(store.items()) == [(b"guard", Value(b"original"))]
+        assert not store.timers and not store.index.docs
+        assert calls == [body, invalid]
+        calls.clear()
+        assert path.read_bytes() == MAGIC + frames + bad

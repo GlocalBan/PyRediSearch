@@ -54,6 +54,18 @@ class Node:
         root.prev = self
 
 
+class ExpiredDocuments:
+    """Retain at most one validated body for the duration of a cold replay."""
+
+    def __init__(self) -> None:
+        self._last: bytes | None = None
+
+    def validate(self, body: bytes) -> None:
+        if body != self._last:
+            analyze(body)
+            self._last = body
+
+
 class Store:
     def __init__(self, budget: int = 256 << 20, clock: Callable[[], int] = now_ms) -> None:
         self.nodes: dict[bytes, Node] = {}
@@ -223,7 +235,13 @@ class Store:
         self._timer(node)
         self.invalidate(key)
 
-    def apply(self, effects: Effects, *, check_budget: bool = False) -> None:
+    def apply(
+        self,
+        effects: Effects,
+        *,
+        check_budget: bool = False,
+        expired: ExpiredDocuments | None = None,
+    ) -> None:
         # The common single permanent string in an AOF needs neither a clock
         # sample nor document analysis. Replica admission still checks net cost.
         if not check_budget and len(effects) == 1:
@@ -239,12 +257,19 @@ class Store:
         for key, value in effects:
             if value is None or not value.doc:
                 continue
+            if value.until and value.until <= now:
+                # Still validate expired documents before mutating any key,
+                # but their term counts will never enter the index.
+                if expired is None:
+                    analyze(value.data)
+                else:
+                    expired.validate(value.data)
+                continue
             old = self.nodes.get(key)
             if (
                 old is not None
                 and old.value.doc
                 and (not old.value.until or old.value.until > now)
-                and (not value.until or value.until > now)
                 and old.value.data == value.data
             ):
                 reusable[key] = old
