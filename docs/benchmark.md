@@ -197,3 +197,16 @@ Chạy `uv run python -m benchmarks.replies`. Client gửi một EXEC gồm 16 M
 | Gửi từng khối tối đa 64 KiB | 574.161 byte |
 
 `tracemalloc` bắt đầu sau khi đã tạo giá trị và kết nối. Phép đo gồm bộ đệm Python của cả hai phía. Kết quả không đo RSS hay bộ đệm của kernel. Lợi ích lớn nhất ở đây đến từ việc tái sử dụng cùng một giá trị bất biến cho nhiều vị trí trong phản hồi. Với các khóa khác nhau bị thay thế trong lúc gửi, dữ liệu cũ vẫn phải tồn tại đến khi không còn tham chiếu.
+
+## Đếm và xếp hạng truy vấn một từ
+
+Chạy `uv run python -m benchmarks.term` trên Python 3.13.5 với 20.000 tài liệu có độ dài khác nhau. Mỗi truy vấn đo 100 lần trong bộ nhớ. Bảng lấy trung vị của ba trung vị, xen kẽ mã ở `1b3041e` và mã tối ưu trên cùng máy. Đơn vị là µs mỗi truy vấn. Không tính TCP, dọn TTL hay định dạng RESP2. Công cụ đối chiếu tổng, điểm và thứ tự ID với sắp xếp đầy đủ ở bốn cặp offset và count trước khi đo.
+
+| Từ | Số tài liệu khớp | Lấy 10 trước | Lấy 10 sau | Chỉ đếm sau |
+|---|---:|---:|---:|---:|
+| base | 20.000 | 3.115,941 | 1.308,383 | 1,773 |
+| sample | 19.800 | 3.015,823 | 1.631,219 | 1,823 |
+| other | 17.777 | 2.747,193 | 2.786,032 | 1,792 |
+| rare | 200 | 36,775 | 25,132 | 1,792 |
+
+Khi từ xuất hiện đúng một lần trong từng tài liệu khớp, điểm BM25 giảm theo độ dài tài liệu. Với từ có ít nhất 128 tài liệu khớp, máy chủ kiểm tra điều kiện này rồi chọn trang theo độ dài và ID trước khi tính điểm. Trường hợp `other` có tần suất khác nhau nên vẫn tính điểm trên mọi tài liệu khớp. Thời gian đo của trường hợp này tăng khoảng 1,4%. Truy vấn `LIMIT 0 0` không xếp hạng. Trong bảng, mỗi từ đã có danh sách ID riêng nên chỉ cần đọc độ dài. Biểu thức Boolean và gộp nhiều cách viết khi tìm không dấu vẫn có thể cần duyệt tập ID.

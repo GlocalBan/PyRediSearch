@@ -253,6 +253,18 @@ class Index:
             factor = -math.log1p((n - df + 0.5) / (df + 0.5)) * 2.2
             scale = 0.9 * n / self.total
             lengths = self.lengths
+            # All frequencies are positive. A sum equal to df proves that
+            # shorter documents rank first, with the same binary tie-break.
+            if df >= 128 and next(reversed(matches.values())) == 1 and sum(matches.values()) == df:
+                sizes = (
+                    ((size, key) for key, size in lengths.items())
+                    if df == n
+                    else ((lengths[key], key) for key in matches)
+                )
+                page = heapq.nsmallest(offset + count, sizes)
+                return df, [
+                    (key, -factor / (1 + (0.3 + scale * size))) for size, key in page[offset:]
+                ]
             ranked = heapq.nsmallest(
                 offset + count,
                 (

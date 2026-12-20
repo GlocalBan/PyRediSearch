@@ -395,3 +395,37 @@ def test_count_only_work_charges_filter_and_accent_expansion() -> None:
         store.index.search(b"ma", 0, 0, noaccents=True, work=work)
     with pytest.raises(SearchError, match="invalid LIMIT"):
         store.index.search(b"ma", 1, 0)
+
+
+@pytest.mark.parametrize("partial", [False, True])
+@pytest.mark.parametrize("repeated", [False, True])
+def test_large_single_term_pages_match_full_bm25_after_folding_and_updates(
+    partial: bool, repeated: bool
+) -> None:
+    s = Store()
+    for i in reversed(range(400)):
+        body = "má" if i % 2 else "ma"
+        if partial and i % 4 == 0:
+            body = "different"
+        if repeated and i == 177:
+            body += " ma"
+        s.put(i.to_bytes(2), doc(body + " other" * (i % 5)))
+    s.delete((3).to_bytes(2))
+    s.put((9).to_bytes(2), Value(b"changed"))
+    idx = s.index
+    frequencies = {
+        key: terms["ma"] + terms["má"]
+        for key, terms in idx.docs.items()
+        if "ma" in terms or "má" in terms
+    }
+    n, df = len(idx.docs), len(frequencies)
+    weight = math.log1p((n - df + 0.5) / (df + 0.5)) * 2.2
+    scale = 0.9 * n / idx.total
+    expected = sorted(
+        (-weight * tf / (tf + (0.3 + scale * idx.lengths[key])), key)
+        for key, tf in frequencies.items()
+    )
+    for start in (0, 10, 128, df - 5, df):
+        total, hits = idx.search(b"ma", start, 10, noaccents=True)
+        assert total == df
+        assert hits == [(key, -score) for score, key in expected[start : start + 10]]
