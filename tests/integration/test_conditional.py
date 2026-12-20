@@ -287,3 +287,52 @@ def test_multi_key_expiry_uses_one_instant(cmd: bytes) -> None:
     for key in (b"a", b"b"):
         db.store.put(key, Value(b"v", until=101), replay=True)
     assert db.execute(Session(), (cmd, b"a", b"b")) == b":2\r\n"
+
+
+def test_watch_samples_all_keys_at_registration() -> None:
+    ticks = iter(range(100, 110))
+    db = Database(Store(clock=lambda: next(ticks)))
+    client = Session()
+    for key in (b"a", b"b"):
+        db.store.put(key, Value(b"v", until=101), replay=True)
+    assert db.execute(client, (b"WATCH", b"a", b"b")) == OK
+    assert db.store.expired == 0
+    assert db.execute(client, (b"MULTI",)) == OK
+    db.execute(client, (b"SET", b"side", b"v"))
+    assert db.execute(client, (b"EXEC",)) == NULL_ARRAY
+    assert not db.store.take_changes() and not db.sessions.watches
+    assert db.execute(client, (b"SET", b"k", b"v", b"PX", b"1")) == OK
+    assert db.store.nodes[b"k"].value.until == 103
+
+
+def test_exec_checks_watch_and_runs_commands_at_one_instant() -> None:
+    ticks = iter(range(100, 120))
+    db = Database(Store(clock=lambda: next(ticks)))
+    client = Session()
+    db.store.put(b"k", Value(b"v", until=102), replay=True)
+    db.store.put(b"d", Value(b"day", True, 102), replay=True)
+    assert db.execute(client, (b"WATCH", b"k")) == OK
+    assert db.execute(client, (b"MULTI",)) == OK
+    for action in (
+        (b"GET", b"k"),
+        (b"DBSIZE",),
+        (b"FT.SEARCH", b"day"),
+        (b"SET", b"k", b"w", b"XX", b"PX", b"5"),
+        (b"PTTL", b"k"),
+    ):
+        assert db.execute(client, action) == b"+QUEUED\r\n"
+    assert db.execute(client, (b"EXEC",)) == (
+        b"*5\r\n$1\r\nv\r\n:2\r\n*2\r\n:1\r\n$1\r\nd\r\n+OK\r\n:5\r\n"
+    )
+    assert db.store.take_changes() == ((b"k", Value(b"w", until=106)),)
+    assert db.execute(client, (b"PTTL", b"k")) == b":4\r\n"
+    assert db.execute(client, (b"DBSIZE",)) == b":1\r\n"
+
+
+def test_ft_del_at_expiry_boundary_records_deletion() -> None:
+    ticks = iter(range(100, 110))
+    db = Database(Store(clock=lambda: next(ticks)))
+    db.store.put(b"d", Value(b"day", True, 101), replay=True)
+    assert db.execute(Session(), (b"FT.DEL", b"d")) == b":1\r\n"
+    assert db.store.take_changes() == ((b"d", None),)
+    assert not db.store.expired

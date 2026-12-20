@@ -341,11 +341,16 @@ class Database:
         queued = client.queued
         if queued is None:
             raise CommandError("ERR EXEC or DISCARD without MULTI")
+        clock = self.store.clock
         try:
             if cmd == b"DISCARD":
                 return OK
             if client.invalid:
                 return error("EXECABORT transaction discarded")
+            # EXEC never yields. Pin the store clock for all paths, including
+            # search and expiry under memory pressure, until the batch ends.
+            instant = clock()
+            self.store.clock = lambda: instant
             for key in client.watched:
                 self.store.get(key)
             if client.dirty:
@@ -359,6 +364,7 @@ class Database:
                     output.append(error(str(exc)))
             return array(output)
         finally:
+            self.store.clock = clock
             self.sessions.reset(client)
 
     def search(self, args: Request, work: SearchWork) -> bytes:
@@ -397,6 +403,7 @@ class Database:
         self, client: Session, cmd: bytes, args: Request, work: SearchWork | None = None
     ) -> bytes:
         s = self.store
+        now: int | None
         match cmd:
             case b"REPLICAOF":
                 if args[0] != b"127.0.0.1":
@@ -408,8 +415,9 @@ class Database:
                 key = args[1].lower()
                 return array((bulk(key), bulk(options[key]))) if key in options else array(())
             case b"WATCH":
+                now = s.clock()
                 for key in args:
-                    s.get(key)
+                    s.get(key, now=now)
                 self.sessions.watch(client, args)
                 return OK
             case b"UNWATCH":
@@ -458,10 +466,11 @@ class Database:
                 terms = s.index.trie.suggest(args[0], count, noaccents=noaccents)
                 return array(map(bulk, terms))
             case b"FT.DEL":
-                value = s.get(args[0])
+                now = s.clock()
+                value = s.get(args[0], now=now)
                 if value and not value.doc:
                     raise CommandError(WRONG_TYPE)
-                return integer(int(s.delete(args[0])))
+                return integer(int(s.delete(args[0], now=now)))
             case b"SET":
                 return self.set_string(args)
             case b"FT.ADD":

@@ -59,7 +59,7 @@ GETDEL và GETEX đều cần quyền ghi, kể cả GETEX không có tùy chọ
 
 ## Thay đổi hạn dùng
 
-SET, các lệnh đặt và đọc hạn, DEL và EXISTS lấy một mốc thời gian cho mỗi lệnh. Kể cả khi đồng hồ chuyển sang mili giây kế tiếp, mọi khóa trong cùng lệnh đều xét hạn tại mốc đó.
+SET, các lệnh đặt và đọc hạn, DEL, FT.DEL, WATCH và EXISTS lấy một mốc thời gian cho mỗi lệnh. Kể cả khi đồng hồ chuyển sang mili giây kế tiếp, mọi khóa trong cùng lệnh đều xét hạn tại mốc đó.
 
 Bốn lệnh [đặt hạn](https://redis.io/docs/latest/commands/expire/) nhận tối đa một điều kiện. `NX` cần khóa đang tồn tại và chưa có hạn, `XX` cần khóa đang có hạn. `GT` chỉ cho phép dời hạn muộn hơn, `LT` chỉ cho phép dời hạn sớm hơn. Khi so sánh, khóa chưa có hạn được xem là sống vô thời hạn. Hai mốc bằng nhau không thỏa GT hoặc LT.
 
@@ -72,6 +72,8 @@ Khi bật ACL, trước khi xác thực chỉ có AUTH và QUIT được phép t
 AUTH không được xếp hàng. Mọi lần gọi, kể cả thất bại, đều gỡ WATCH, hủy giao dịch, bỏ các kênh đã đăng ký và xóa quyền cũ trước khi kiểm tra tài khoản mới. Kiểm tra quyền trước khi xếp lệnh trong MULTI. Lệnh bị từ chối làm EXEC trả EXECABORT. Tài khoản đọc không được ghi dữ liệu hoặc đổi vai trò node. Đọc vẫn có thể chạm LRU hay dọn khóa hết hạn.
 
 ## Thứ tự và giao dịch
+
+EXEC chốt thời gian khi bắt đầu thực thi, dùng chung cho kiểm tra WATCH và mọi lệnh trong hàng đợi. Khóa hết hạn sau WATCH nhưng trước hoặc đúng mốc EXEC gây xung đột. Hạn tương đối tính từ mốc EXEC. Sau khi EXEC kết thúc, lệnh mới đọc lại đồng hồ.
 
 Mỗi thay đổi đồng bộ trên loop bao gồm kiểm tra trạng thái, KV, LRU, index, đánh dấu WATCH và tạo hiệu ứng journal. Không có `await` giữa các bước này. EXEC kiểm tra cả hết hạn và eviction, chạy tuần tự không xen lệnh client khác và ghi hiệu ứng trong một bản ghi. WATCH phải phát hiện cả tạo rồi xóa key vắng. Lệnh không hỗ trợ hoặc sai arity khi xếp hàng làm EXEC trả EXECABORT. Lỗi lúc thực thi nằm ở đúng vị trí trong mảng, không rollback lệnh đã chạy. Giới hạn số lệnh, request và kích thước câu trả lời giao dịch. Giải phóng subscription và WATCH khi đóng socket. Pub/Sub giao tối đa một lần.
 
