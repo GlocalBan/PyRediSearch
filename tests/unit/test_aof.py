@@ -794,3 +794,28 @@ async def test_final_everysec_sync_only_counts_success(
     assert log.failed == log.dirty == failure
     assert log.syncs == int(not failure)
     assert log.disk.file.closed and log.disk.lock.closed
+
+
+@pytest.mark.parametrize("rewrite", [False, True])
+def test_missing_sidecar_cannot_admit_second_writer(tmp_path: Path, rewrite: bool) -> None:
+    path = tmp_path / "db"
+    disk = Disk(path)
+    end = disk.open(Store())
+    try:
+        if rewrite:
+            write_snapshot(disk.tmp, ())
+            disk.install(end, verify_snapshot(disk.tmp, ()), end, 0)
+        write_snapshot(disk.tmp, ())
+        (tmp_path / "db.lock").unlink()
+        with pytest.raises(BlockingIOError):
+            Disk(path).open(Store())
+        assert disk.tmp.read_bytes() == MAGIC
+        disk.append([encode(((b"key", Value(b"ack")),))], durable=True)
+    finally:
+        disk.close()
+
+    recovered = Store()
+    second = Disk(path)
+    second.open(recovered)
+    second.close()
+    assert recovered.get(b"key") == Value(b"ack")

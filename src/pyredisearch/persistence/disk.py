@@ -152,13 +152,16 @@ class Disk:
         self.lock = open(lock, "ab", opener=_private)
         try:
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            self.tmp.unlink(missing_ok=True)
             # Create if missing, without truncating a file that appeared concurrently.
             self.file = open(
                 self.path, "r+b", opener=lambda name, flags: _private(name, flags | os.O_CREAT)
             )
             try:
+                # The sidecar name may have been removed while a writer is active.
+                fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 self.identity = os.fstat(self.file.fileno())
+                self.check_end(self.identity.st_size)
+                self.tmp.unlink(missing_ok=True)
                 if not self.file.seek(0, os.SEEK_END):
                     self.file.write(MAGIC)
                     sync(self.file)
@@ -200,6 +203,7 @@ class Disk:
         self.file.seek(offset)
         replacement = open(self.tmp, "r+b", opener=_private)
         try:
+            fcntl.flock(replacement, fcntl.LOCK_EX | fcntl.LOCK_NB)
             current = os.fstat(replacement.fileno())
             if (
                 not os.path.samestat(current, verified)
@@ -245,8 +249,5 @@ class Disk:
         return end
 
     def close(self) -> None:
-        try:
-            self.file.close()
+        with self.lock, self.file:
             self.tmp.unlink(missing_ok=True)
-        finally:
-            self.lock.close()

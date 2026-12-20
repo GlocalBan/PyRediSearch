@@ -30,7 +30,9 @@ Dùng thư mục dữ liệu riêng chỉ người vận hành và tiến trình
 
 Tên `.lock` và `.rewrite` nối sau tên AOF dành riêng cho máy chủ. Máy chủ và các lệnh tạo, phục hồi bản sao từ chối tên đích kết thúc bằng hai hậu tố này. Nếu đã dùng tên như vậy, hãy phục hồi sang tên mới trước khi mở nhật ký chính để tránh mất tệp khi dọn bản tạm. Lệnh kiểm tra và phục hồi vẫn đọc được tệp nguồn có tên cũ.
 
-Khi đã giữ khóa lúc khởi động, máy chủ dọn `.rewrite` còn sót. Mỗi lần thu gọn tạo tệp tạm độc quyền, không ghi đè tệp đã xuất hiện trong lúc chạy. Nếu ghi bản tạm thất bại, máy chủ dọn bản vừa tạo để có thể thử lại.
+Khi khởi động, máy chủ lấy khóa độc quyền `flock` trên cả `.lock` và chính AOF trước khi dọn `.rewrite` còn sót hoặc sửa đuôi nhật ký. Máy chủ khóa cả tệp thay thế trước khi đổi tên và giữ khóa trên AOF mới cho đến lần thay tiếp theo hoặc khi đóng. Nếu ai đó xóa nhầm `.lock`, tiến trình khác dùng cùng cơ chế vẫn bị chặn trên AOF. Khóa này chỉ có tác dụng giữa các tiến trình cùng tuân thủ quy ước.
+
+Mỗi lần thu gọn tạo tệp tạm độc quyền, không ghi đè tệp đã xuất hiện trong lúc chạy. Nếu ghi bản tạm thất bại, máy chủ dọn bản vừa tạo để có thể thử lại.
 
 Khi chưa có AOF, worker tạo từng cấp thư mục từ trên xuống và gọi `fsync` trên thư mục cha sau mỗi `mkdir`, trước khi tạo cấp tiếp theo. Worker cũng đồng bộ tên thư mục sâu nhất đã tồn tại vì lần khởi động trước có thể dừng ngay sau `mkdir`. Nếu đồng bộ lỗi, dừng trước khi tạo nhật ký. Cần quyền mở các thư mục cha này để đọc. Giả định thư mục làm việc, thư mục gốc và phần đường dẫn do người vận hành chuẩn bị đã bền vững.
 
