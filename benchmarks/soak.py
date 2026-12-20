@@ -13,6 +13,9 @@ from time import perf_counter, sleep
 from redis import Redis
 
 from benchmarks.run import server
+from pyredisearch.backup import restore
+from pyredisearch.persistence.disk import replay
+from pyredisearch.storage.store import Store, Value
 
 DOCUMENTS = 1024
 WORDS = 32
@@ -21,6 +24,36 @@ BATCH = 16
 
 def token(version: int, n: int) -> str:
     return f"mã{version:010d}t{n:02d}"
+
+
+def document(version: int) -> bytes:
+    return " ".join(token(version, n) for n in range(WORDS)).encode()
+
+
+def resume(source: Path, path: Path) -> tuple[int, str]:
+    """Only resume a complete rotation or a contiguous initial prefix on a private copy."""
+    store = Store(clock=lambda: 0)
+    report = restore(source, path, store.budget)
+    with path.open("rb") as stream:
+        replay(stream, store, repair=False)
+    if not 0 < len(store.nodes) <= DOCUMENTS:
+        raise ValueError("expected nonempty soak data")
+    # Derive the next version from the journal, not a possibly stale sample.
+    prefix = "mã".encode()
+    versions = []
+    for _, value in store.items():
+        raw = value.data.removeprefix(prefix).partition(b"t")[0]
+        if not raw.isdigit() or len(raw) > 19:
+            raise ValueError("invalid soak version")
+        versions.append(int(raw))
+    writes = max(versions) + 1
+    live = min(writes, DOCUMENTS)
+    if len(versions) != live:
+        raise ValueError("incomplete soak rotation")
+    for i in range(writes - live, writes):
+        if store.get(str(i % DOCUMENTS).encode()) != Value(document(i), True):
+            raise ValueError("invalid soak document")
+    return writes, str(report["sha256"])
 
 
 def check(client: Redis, writes: int) -> None:
@@ -48,19 +81,23 @@ def check(client: Redis, writes: int) -> None:
                 raise RuntimeError("missing or stale document")
 
 
-def run(path: Path, seconds: int, interval: int, mode: str) -> None:
-    writes = rewrites = 0
+def run(path: Path, seconds: int, interval: int, mode: str, source: Path | None = None) -> None:
+    initial, source_digest = resume(source, path) if source else (0, "")
+    writes, rewrites = initial, 0
+    origin = {"initial_writes": initial, "source_sha256": source_digest} if source else {}
     with server(path, mode) as (port, _, pid):
         with Redis(host="127.0.0.1", port=port, protocol=2, socket_timeout=20) as client:
             call: Callable[..., object] = client.execute_command
+            if source:
+                check(client, writes)
+            last_size = path.stat().st_size if source else 0
             start = previous = perf_counter()
-            last_size = max_frames = max_bytes = 0
+            max_frames = max_bytes = 0
             while True:
                 with client.pipeline(transaction=False) as pipe:
                     send: Callable[..., object] = pipe.execute_command
                     for i in range(writes, writes + BATCH):
-                        body = " ".join(token(i, n) for n in range(WORDS))
-                        send("FT.ADD", i % DOCUMENTS, body)
+                        send("FT.ADD", i % DOCUMENTS, document(i))
                     pipe.info()
                     *acks, info = pipe.execute()
                 if acks != [b"OK"] * BATCH:
@@ -77,6 +114,7 @@ def run(path: Path, seconds: int, interval: int, mode: str) -> None:
                     print(
                         json.dumps(
                             {
+                                **origin,
                                 "seconds": round(now - start, 3),
                                 "writes": writes,
                                 "rss_bytes": pages * os.sysconf("SC_PAGE_SIZE"),
@@ -114,6 +152,7 @@ def run(path: Path, seconds: int, interval: int, mode: str) -> None:
     print(
         json.dumps(
             {
+                **origin,
                 "fsync": mode,
                 "sha256": digest,
                 "rewrites_requested": rewrites,
@@ -132,6 +171,7 @@ def main() -> None:
     parser.add_argument("--interval", type=int, default=10)
     parser.add_argument("--fsync", choices=["always", "everysec", "no"], default="everysec")
     parser.add_argument("--state-dir", type=Path, help="Keep journals in a new private directory")
+    parser.add_argument("--resume-from", type=Path, help="Copy and validate a stopped soak journal")
     args = parser.parse_args()
     if min(args.interval, args.seconds) <= 0:
         parser.error("duration and interval must be positive")
@@ -142,10 +182,10 @@ def main() -> None:
             parser.error("state directory already exists")
         except OSError as exc:
             parser.error(str(exc))
-        run(args.state_dir / "soak.aof", args.seconds, args.interval, args.fsync)
+        run(args.state_dir / "soak.aof", args.seconds, args.interval, args.fsync, args.resume_from)
         return
     with tempfile.TemporaryDirectory() as temp:
-        run(Path(temp) / "soak.aof", args.seconds, args.interval, args.fsync)
+        run(Path(temp) / "soak.aof", args.seconds, args.interval, args.fsync, args.resume_from)
 
 
 if __name__ == "__main__":

@@ -103,6 +103,18 @@ uv run python -m pyredisearch.backup check ../soak-01/soak.aof.copy
 
 Thư mục mới chỉ cho chủ sở hữu truy cập. Mỗi lần đo cần một thư mục riêng. Chỉ kiểm tra tệp sau khi máy chủ đã dừng. Bản sao được tạo sau khi ghi xong. Chương trình so sánh SHA-256 của hai tệp sau phục hồi. Dòng JSON cuối có `verified_documents` và `sha256` khi thành công. Nếu bị ngắt giữa chừng, giữ nguyên bản gốc để kiểm tra phần đuôi. Không cộng thời gian giữa các lần chạy.
 
+### Nối dữ liệu từ lượt bị ngắt
+
+Khi máy chủ cũ đã dừng, có thể bắt đầu một lượt mới từ AOF nguyên vẹn của bài thử. Chỉ dùng nhật ký thử tải do mình tạo.
+
+```sh
+uv run python -m benchmarks.soak --resume-from ../soak-01/soak.aof --state-dir ../soak-02 --seconds 900 --interval 30 > ../soak-02.log
+```
+
+Chương trình đọc nguồn ở chế độ chỉ đọc và phục hồi sang thư mục mới. Trước khi ghi tiếp, chương trình kiểm tra từng ID và toàn bộ 32 từ trong mỗi tài liệu còn sống, kể cả khi lô cuối chưa đủ 16 lệnh. Từ chối tệp rỗng, frame dở dang, khoảng trống trong vòng hiện tại, sai nội dung, sai kiểu hoặc có TTL. Không tự sửa tệp nguồn. Nếu thiếu nguyên một số frame cuối mà vòng còn lại vẫn hợp lệ, cần đối chiếu với số đo hoặc SHA-256 độc lập để biết có mất dữ liệu hay không.
+
+Mỗi dòng JSON của lượt nối có `source_sha256` và `initial_writes`. Số lần ghi mới bằng `writes - initial_writes`. Thời gian, RSS và số lần yêu cầu thu gọn tính riêng cho tiến trình mới. Hai lượt nối dữ liệu không chứng minh bộ nhớ ổn định trong một tiến trình chạy liên tục.
+
 ### Kết quả 15 phút trên Linux x86-64
 
 Lượt độc lập tại `83e7823`, Python 3.13.5, `everysec`, 900 giây, lấy mẫu mỗi 30 giây. Đã [ghi lại 30 mẫu](benchmark-soak.csv). Phiên bản này dùng thư mục riêng do người chạy chuẩn bị. SHA-256 được đối chiếu riêng bằng `backup check`.
