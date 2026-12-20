@@ -403,3 +403,20 @@ def test_combined_expiry_options_validate_before_state_changes(command: bytes) -
     assert apply(b"5", b"XX", b"gt", b"XX") == b":1\r\n"
     assert apply(b"0", b"XX", b"LT") == b":1\r\n"
     assert db.store.take_changes() == ((b"k", None),)
+
+
+def test_expire_checks_seconds_conversion_before_adding_clock() -> None:
+    db = Database(Store(clock=lambda: 2_000_000_000_000))
+    writer, watcher = Session(), Session()
+    original = Value("điện".encode(), True, 4_000_000_000_000)
+    db.store.put(b"k", original, replay=True)
+    assert db.execute(watcher, (b"WATCH", b"k")) == OK
+    for seconds in (b"-9223372036854776", b"-9223372036854777"):
+        assert db.execute(writer, (b"EXPIRE", b"k", seconds, b"XX")).startswith(b"-ERR")
+        assert db.store.get(b"k") == original
+        assert db.store.index.search(b"dien", noaccents=True)[0] == 1
+        assert not db.store.changes and not watcher.dirty
+
+    assert db.execute(writer, (b"EXPIRE", b"k", b"-9223372036854775")) == b":1\r\n"
+    assert watcher.dirty and db.store.take_changes() == ((b"k", None),)
+    assert not db.store.index.docs

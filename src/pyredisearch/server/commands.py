@@ -206,7 +206,12 @@ class Database:
         amount = redis_integer(duration)
         if positive and amount <= 0:
             raise CommandError("ERR invalid expire time")
-        result = amount * (1000 if unit in (b"EX", b"EXAT") else 1)
+        result = amount
+        if unit in (b"EX", b"EXAT"):
+            result *= 1000
+            # Adding the current time can hide a signed millisecond underflow.
+            if not -(1 << 63) <= result < 1 << 63:
+                raise CommandError("ERR invalid expire time")
         if unit in (b"EX", b"PX"):
             result += self.store.clock() if now is None else now
         if not -(1 << 63) <= result < 1 << 63:

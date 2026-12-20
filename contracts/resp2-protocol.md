@@ -86,7 +86,7 @@ GETDEL và GETEX đều cần quyền ghi, kể cả GETEX không có tùy chọ
 
 SET, các lệnh đặt và đọc hạn, DEL, FT.DEL, WATCH và EXISTS lấy một mốc thời gian cho mỗi lệnh. Kể cả khi đồng hồ chuyển sang mili giây kế tiếp, mọi khóa trong cùng lệnh đều xét hạn tại mốc đó.
 
-Mọi tham số thời hạn của SET, GETEX, FT.ADD và các lệnh đặt hạn dùng số nguyên thập phân có dấu 64 bit. Không nhận dấu cộng, số 0 thừa ở đầu hay `-0`. Khi sai định dạng, giữ nguyên giá trị và hạn cũ.
+Mọi tham số thời hạn của SET, GETEX, FT.ADD và các lệnh đặt hạn dùng số nguyên thập phân có dấu 64 bit. Không nhận dấu cộng, số 0 thừa ở đầu hay `-0`. Kiểm tra giới hạn số nguyên 64 bit ngay khi đổi giây sang mili giây và sau khi tính hạn tuyệt đối. Khi sai định dạng hoặc tràn số, giữ nguyên giá trị và hạn cũ.
 
 Bốn lệnh [đặt hạn](https://redis.io/docs/latest/commands/expire/) cho phép kết hợp `XX` với `GT` hoặc `LT` theo cả hai thứ tự. Lặp cùng điều kiện có tác dụng như ghi một lần. Không kết hợp `NX` với điều kiện khác hoặc `GT` với `LT`. `NX` cần khóa đang tồn tại và chưa có hạn, `XX` cần khóa đang có hạn. `GT` chỉ cho phép dời hạn muộn hơn, `LT` chỉ cho phép dời hạn sớm hơn. Khi so sánh, khóa chưa có hạn được xem là sống vô thời hạn. Hai mốc bằng nhau không thỏa GT hoặc LT.
 
