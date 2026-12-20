@@ -515,3 +515,39 @@ def test_universal_terms_share_length_order_only_until_document_changes(
     assert top() == b"\0\1"
     store.delete(b"\0\1")
     assert top() == b"\0\2"
+
+
+def test_folded_universal_proof_expires_with_documents(monkeypatch: pytest.MonkeyPatch) -> None:
+    store = Store()
+    idx = store.index
+    for i in range(160):
+        store.put(bytes([i]), doc(("máy" if i % 2 else "mây") + " trời" + " hoa" * (i % 3)))
+    first = idx.search(b"may", noaccents=True)
+    rare = idx.search(b"may AND hoa", noaccents=True)
+    assert first == idx.search("trời".encode())
+
+    class Guard(dict[bytes, int]):
+        def copy(self) -> dict[bytes, int]:
+            raise AssertionError("repeated merge of unchanged universal spellings")
+
+    with monkeypatch.context() as patch:
+        for word in ("máy", "mây"):
+            patch.setitem(idx.postings, word, Guard(idx.postings[word]))
+        assert idx.search(b"may", noaccents=True) == first
+        assert idx.search(b"may AND hoa", noaccents=True) == rare
+        assert idx.search(b"NOT may", noaccents=True) == (0, [])
+        with pytest.raises(index.SearchLimit):
+            idx.search(b"may", noaccents=True, work=index.SearchWork(319))
+        patch.setattr(index, "MAX_MERGE", 159)
+        with pytest.raises(SearchError, match="too broad"):
+            idx.search(b"may", noaccents=True)
+
+    # One missing ID and one shared by both spellings still sum to 160 postings.
+    store.put(b"\0", doc("hoa"))
+    store.put(b"\1", doc("máy mây"))
+    assert idx.search(b"may", noaccents=True)[0] == 159
+    assert idx.search(b"NOT may", noaccents=True) == (1, [(b"\0", 0.0)])
+    store.put(b"\0", doc("mây"))
+    store.put(b"\1", doc("máy máy"))
+    for _ in range(2):
+        assert idx.search(b"may", noaccents=True)[1][0][0] == b"\1"

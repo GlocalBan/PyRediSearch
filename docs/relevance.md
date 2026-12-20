@@ -48,3 +48,18 @@ Ví dụ, “khôi phục dữ liệu” giữ hai kết quả đầu và tìm t
 Trong hai hàng cuối, “dữ” có cùng tần suất trên mỗi tài liệu với tổng của bốn cách viết. Dùng từ này để so chi phí trên cùng tập kết quả. Máy chủ dò trie khi nhận truy vấn, dùng lại posting nếu chỉ có một cách viết. Gộp bốn danh sách làm tăng độ trễ ngay cả khi giao với một từ hiếm. Trung vị RSS đỉnh của tiến trình tăng từ 71,83 MiB sau khi nạp lên 76,26 MiB sau cả loạt truy vấn. Đỉnh này gồm cả bộ nhớ tạm. Lúc đo còn có tiến trình thử tải dài độc lập. Những số liệu này chỉ mô tả cấu hình trên.
 
 Bộ kiểm thử cũng đối chiếu `NOACCENTS` và bản dựng lại không dấu trên 32 truy vấn có nhãn. Kiểm tra cả thứ tự, điểm và số kết quả. Các phép thử riêng bao gồm AND, OR, NOT, dạng Unicode phân rã, TTL, LRU, ghi đè, xóa, khởi động lại và bản sao.
+
+## Tìm lại từ xuất hiện đúng một lần trong mỗi tài liệu
+
+Khi gộp nhiều cách viết của một từ trên ít nhất 128 tài liệu, chỉ mục kiểm tra cả số ID phân biệt lẫn tổng tần suất. Nếu mỗi tài liệu có đúng một lần xuất hiện, những truy vấn sau có thể dùng trực tiếp tập ID tài liệu với tần suất 1. Chỉ mục nhớ tối đa 64 từ như vậy và xóa danh sách khi thêm hoặc gỡ tài liệu. Các giới hạn duyệt trie, gộp biến thể và chấm điểm vẫn tính như lần đầu. Từ bị lặp trong một tài liệu hoặc vắng ở tài liệu khác vẫn cần gộp bình thường.
+
+Đo lại bằng `uv run python -m benchmarks.accents --runs 3` với cấu hình trên. Bảng so sánh trung vị p95 qua TCP của các truy vấn `NOACCENTS` với phiên bản `3f7e89c`. Cả hai lần đo đều có hai bài thử tải dài chạy cùng máy.
+
+| Truy vấn | Trước (ms) | Sau (ms) |
+|---|---:|---:|
+| `ma17` | 0,2048 | 0,2219 |
+| `du` | 0,4366 | 0,4805 |
+| `may` | 3,6604 | 0,2487 |
+| `ma17 AND may` | 3,3896 | 0,2534 |
+
+Hai hàng đầu chỉ cần một cách viết và không dùng bước tối ưu mới. Hai hàng cuối dùng lại kết quả kiểm tra cho bốn cách viết. Mức tăng RSS đỉnh trung vị trong loạt truy vấn lần lượt là 3,84 và 4,25 MiB. Lần tìm đầu vẫn tạo danh sách gộp tạm. Các số đo sau khởi động nóng này không dự đoán độ trễ nếu xen kẽ cập nhật tài liệu sau mỗi truy vấn.

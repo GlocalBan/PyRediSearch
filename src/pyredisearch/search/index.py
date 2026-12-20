@@ -1,7 +1,7 @@
 import heapq
 import math
 from collections import Counter
-from collections.abc import Iterable, Iterator, KeysView
+from collections.abc import Iterable, Iterator, KeysView, Mapping
 
 from pyredisearch.search.query import (
     FOLD,
@@ -15,7 +15,8 @@ from pyredisearch.search.query import (
     text,
 )
 
-type Postings = dict[str, dict[bytes, int]]
+type Posting = dict[bytes, int] | _OncePerDocument
+type Postings = Mapping[str, Posting]
 type IDs = KeysView[bytes] | set[bytes]
 MAX_VISITS = 4096
 MAX_MERGE = 262_144
@@ -161,10 +162,29 @@ class Trie:
         return result
 
 
+class _OncePerDocument(Mapping[bytes, int]):
+    """A posting with constant frequency, backed by the existing document IDs."""
+
+    def __init__(self, lengths: dict[bytes, int]) -> None:
+        self.lengths = lengths
+
+    def __len__(self) -> int:
+        return len(self.lengths)
+
+    def __iter__(self) -> Iterator[bytes]:
+        return iter(self.lengths)
+
+    def __getitem__(self, key: bytes) -> int:
+        if key not in self.lengths:
+            raise KeyError(key)
+        return 1
+
+
 class Index:
     def __init__(self) -> None:
         self.trie = Trie()
-        self.postings: Postings = {}
+        self.postings: dict[str, dict[bytes, int]] = {}
+        self._folded_once: set[str] = set()
         self.docs: dict[bytes, Counter[str]] = {}
         self.lengths: dict[bytes, int] = {}
         self.total = 0
@@ -180,6 +200,7 @@ class Index:
 
     def add(self, key: bytes, terms: Counter[str]) -> None:
         self._shortest.clear()
+        self._folded_once.clear()
         self.docs[key] = terms
         self.lengths[key] = size = terms.total()
         self.total += size
@@ -191,6 +212,7 @@ class Index:
 
     def remove(self, key: bytes) -> None:
         self._shortest.clear()
+        self._folded_once.clear()
         self.total -= self.lengths.pop(key)
         for word in self.docs.pop(key):
             posting = self.postings[word]
@@ -201,7 +223,7 @@ class Index:
 
     def _folded(self, words: set[str], work: SearchWork) -> Postings:
         # Only traverse existing spellings. No extra index to maintain on expiry or replay.
-        result: Postings = {}
+        result: dict[str, Posting] = {}
         visits, remaining = MAX_VISITS, MAX_MERGE
         for word in sorted(words):
             level, visits = self.trie.variants(word, visits)
@@ -218,6 +240,9 @@ class Index:
                 if remaining < 0:
                     raise SearchError(TOO_BROAD)
                 work.charge(size)
+                if word in self._folded_once:
+                    result[word] = _OncePerDocument(self.lengths)
+                    continue
                 # Bulk-copy disjoint spellings. Only shared IDs require summing tf.
                 variants.sort(key=len)
                 merged = variants.pop().copy()
@@ -227,6 +252,13 @@ class Index:
                     else:
                         for key, tf in posting.items():
                             merged[key] = merged.get(key, 0) + tf
+                # Remember only the word, never a second copy of every posting.
+                if (
+                    len(self._folded_once) < 64
+                    and len(merged) == size == len(self.docs) >= 128
+                    and sum(merged.values()) == size
+                ):
+                    self._folded_once.add(word)
                 result[word] = merged
         return result
 
@@ -311,7 +343,9 @@ class Index:
             lengths = self.lengths
             # All frequencies are positive. A sum equal to df proves that
             # shorter documents rank first, with the same binary tie-break.
-            if df >= 128 and next(reversed(matches.values())) == 1 and sum(matches.values()) == df:
+            if isinstance(matches, _OncePerDocument) or (
+                df >= 128 and next(reversed(matches.values())) == 1 and sum(matches.values()) == df
+            ):
                 if df == n:
                     page = self._by_length(offset + count)
                 else:
@@ -334,7 +368,7 @@ class Index:
         candidates: Iterable[bytes] = ids
         if excluded:
             candidates = (key for key in self.docs if key not in ids) if ids else self.docs.keys()
-        weights: list[tuple[dict[bytes, int], float]] = []
+        weights: list[tuple[Posting, float]] = []
         for word in sorted(positive(tree)):
             posting = postings.get(word)
             if posting:
@@ -356,7 +390,11 @@ class Index:
         pairs = total * len(weights)
         sparse = min(total, entries) <= MAX_SCORES and entries * 3 <= pairs
         work.charge(entries if sparse else pairs)
-        if total == n and entries == pairs and all(sum(p.values()) == n for p, _ in weights):
+        if (
+            total == n
+            and entries == pairs
+            and all(isinstance(p, _OncePerDocument) or sum(p.values()) == n for p, _ in weights)
+        ):
             page = self._by_length(limit)
             hits = []
             for size, key in page[offset:]:
