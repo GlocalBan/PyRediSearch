@@ -185,3 +185,17 @@ async def test_large_transaction_streams_original_values_in_order(
         writer.close()
         await writer.wait_closed()
         await server.close()
+
+
+async def test_pipeline_rejects_malformed_prefix_without_waiting_for_eof() -> None:
+    server = Server(Database())
+    port = await server.start()
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    try:
+        writer.write(encode((b"PING",)) + b"*1\r\n$2\r\nOK!")
+        assert await asyncio.wait_for(reader.read(), 2) == b"+PONG\r\n-ERR Protocol error\r\n"
+        assert not server.db.metrics.request_timeouts
+    finally:
+        writer.close()
+        await writer.wait_closed()
+        await server.close()

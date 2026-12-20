@@ -7,7 +7,7 @@ import pytest
 from pyredisearch import backup
 from pyredisearch.persistence.journal import Journal
 from pyredisearch.protocol.resp import OK, PONG, encode
-from pyredisearch.protocol.sync import HELLO, OFFSET
+from pyredisearch.protocol.sync import HELLO, OFFSET, read_manifest
 from pyredisearch.server.commands import Database
 from pyredisearch.server.tcp import Server
 
@@ -96,3 +96,24 @@ async def test_cli_rejects_invalid_port_configuration(args: list[str]) -> None:
         if process.returncode is None:
             process.terminate()
             await process.wait()
+
+
+@pytest.mark.parametrize("dedicated", [False, True])
+async def test_sync_command_case_preserves_port_rules_and_cursor(dedicated: bool) -> None:
+    server = Server(Database())
+    data = await server.start(replication_port=0 if dedicated else None)
+    history = b"mixedCaseHistory"
+    server.db.replication.history = history
+    wire = encode((b"pY.sYnC", history, OFFSET.pack(0)))
+    try:
+        reader, writer = await asyncio.open_connection("127.0.0.1", server.replication_port or data)
+        try:
+            writer.write(wire)
+            assert await read_manifest(reader) == (True, history, 0, 0)
+        finally:
+            writer.close()
+            await writer.wait_closed()
+        if dedicated:
+            assert (await exchange(data, wire)).startswith(b"-NOPERM")
+    finally:
+        await server.close()

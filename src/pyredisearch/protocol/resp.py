@@ -144,8 +144,20 @@ class Parser:
             return digit
         end = self.buf.find(b"\r\n", pos + 1, pos + 12)
         if end < 0:
-            partial = self.buf[pos + 1 :]
-            if len(partial) > 10 or b"\n" in partial or b"\r" in partial[:-1]:
+            # Never wait for a terminator once no suffix can make the count valid.
+            if len(self.buf) == pos + 1:
+                return None
+            if len(self.buf) > pos + 11:
+                raise ProtocolError
+            digits = self.buf[pos + 1 :].removesuffix(b"\r")
+            if len(digits) > 9 or not digits.isdigit():
+                raise ProtocolError
+            value = int(digits)
+            if marker == 42:
+                final = len(digits) == 9 or self.buf[-1] == 13
+                if value > MAX_ARGS or (final and not value):
+                    raise ProtocolError
+            elif value > MAX_BULK:
                 raise ProtocolError
             return None
         digits = self.buf[pos + 1 : end]
@@ -183,6 +195,8 @@ class Parser:
                 self.size = length
             end = self.pos + self.size
             if len(self.buf) < end + 2:
+                if len(self.buf) == end + 1 and self.buf[end] != 13:
+                    raise ProtocolError
                 return None
             if self.buf[end] != 13 or self.buf[end + 1] != 10:
                 raise ProtocolError

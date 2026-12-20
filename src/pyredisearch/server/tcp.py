@@ -188,8 +188,9 @@ class Server:
                                 incomplete = True
                                 break
                             frame_deadline = None
+                            command = request[0].upper()
                             if sync_only and first and self.db.access:
-                                if request[0].upper() != b"AUTH":
+                                if command != b"AUTH":
                                     writer.write(NOAUTH)
                                     return
                                 if self.db.access.authenticate(request[1:]) != b"replica":
@@ -201,17 +202,16 @@ class Server:
                                 first = False
                                 writer.write(OK)
                                 continue
-                            if sync_only or (first and request[0] == b"PY.SYNC"):
+                            if sync_only or (first and command == b"PY.SYNC"):
                                 if not sync_only and (self.sync_listener or self.db.access):
                                     writer.write(error("NOPERM replication requires its own port"))
                                     return
-                                if request[0] != b"PY.SYNC" or parser.compact():
+                                if command != b"PY.SYNC" or parser.compact():
                                     writer.write(error("ERR expected a single PY.SYNC"))
                                     return
                                 await self.db.replication.stream(reader, writer, request[1:])
                                 return
                             first = False
-                            command = request[0].upper()
                             pubsub = False
                             if log:
                                 requests += 1

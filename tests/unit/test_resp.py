@@ -178,3 +178,30 @@ def test_fragmented_bulk_switches_to_growable_buffer_once() -> None:
         assert parser.buf is buffer
     parser.feed(b"\r\n")
     assert parser.pop() == (b"a" * 4096,)
+
+
+@pytest.mark.parametrize(
+    "wire",
+    [
+        b"*x",
+        b"*\r",
+        b"*0000000001",
+        b"*257",
+        b"*0\r",
+        b"*000000000",
+        b"*1\r\n$-",
+        b"*1\r\n$1048577",
+        b"*1\r\n$0\r\n!",
+        b"*1\r\n$1\r\nx!",
+    ],
+)
+def test_impossible_prefix_fails_without_waiting_for_more_bytes(wire: bytes) -> None:
+    for width in (1, len(wire)):
+        with pytest.raises(ProtocolError):
+            chunks(wire, width)
+
+
+def test_maximum_width_headers_split_before_crlf() -> None:
+    wire = b"*000000002\r\n$000000004\r\nECHO\r\n$000000000\r\n\r\n"
+    for width in range(1, len(wire) + 1):
+        assert chunks(wire, width) == [(b"ECHO", b"")]
