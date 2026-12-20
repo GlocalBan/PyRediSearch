@@ -94,7 +94,7 @@ class Parser:
     """The buffer contains at most one incomplete frame plus the latest read."""
 
     def __init__(self) -> None:
-        self.buf = bytearray()
+        self.buf: bytes | bytearray = b""
         self.pos = 0
         self.start = 0
         self.consumed = 0
@@ -108,14 +108,26 @@ class Parser:
             # Bulk arguments already own their bytes. Only a partial header or
             # unfinished payload needs to survive until the next read.
             self.consumed += self.pos - self.start
-            del self.buf[: self.pos]
+            if self.pos == len(self.buf):
+                self.buf = b""
+            elif isinstance(self.buf, bytes):
+                self.buf = self.buf[self.pos :]
+            else:
+                del self.buf[: self.pos]
             self.pos = self.start = 0
         return bool(self.remaining or self.buf)
 
     def feed(self, chunk: bytes) -> None:
         if self.pos:
             self.compact()
-        self.buf.extend(chunk)
+        # Most reads contain whole requests. Reuse the transport bytes until
+        # a split header or payload actually needs a growable buffer.
+        if not self.buf:
+            self.buf = chunk
+        else:
+            if isinstance(self.buf, bytes):
+                self.buf = bytearray(self.buf)
+            self.buf.extend(chunk)
 
     def _length(self, marker: int) -> int | None:
         pos = self.pos
@@ -174,9 +186,9 @@ class Parser:
                 return None
             if self.buf[end] != 13 or self.buf[end + 1] != 10:
                 raise ProtocolError
-            # A direct slice is cheaper for short arguments. Bound the extra
-            # temporary copy and keep a single payload allocation for large bulks.
-            if self.size <= 256:
+            if isinstance(self.buf, bytes):
+                self.args.append(self.buf[self.pos : end])
+            elif self.size <= 256:
                 self.args.append(bytes(self.buf[self.pos : end]))
             else:
                 with memoryview(self.buf) as view:

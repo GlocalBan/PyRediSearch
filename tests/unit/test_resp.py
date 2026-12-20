@@ -78,7 +78,7 @@ def test_release_decoded_bulk_without_losing_pending_request() -> None:
     parser.feed(b"*2\r\n$1048576\r\n" + large + b"\r\n")
     assert parser.pop() is None
     assert parser.compact() and parser.compact()
-    assert not parser.buf
+    assert len(parser.buf) == 0
     parser.feed(b"$4\r\nGE")
     assert parser.pop() is None and parser.compact()
     assert parser.buf == b"GE"
@@ -154,3 +154,27 @@ def test_single_digit_header_rejects_non_decimal_bytes(digit: bytes) -> None:
         for width in (1, len(wire)):
             with pytest.raises(ProtocolError):
                 chunks(wire, width)
+
+
+def test_complete_read_reuses_immutable_chunk_until_compaction() -> None:
+    parser = Parser()
+    wire = encode((b"GET", b"k")) * 16
+    parser.feed(wire)
+    assert parser.buf is wire
+    assert [parser.pop() for _ in range(16)] == [(b"GET", b"k")] * 16
+    assert not parser.compact()
+    assert not parser.buf
+
+
+def test_fragmented_bulk_switches_to_growable_buffer_once() -> None:
+    parser = Parser()
+    parser.feed(b"*1\r\n$4096\r\na")
+    assert parser.pop() is None
+    parser.feed(b"a")
+    buffer = parser.buf
+    for _ in range(4094):
+        assert parser.pop() is None
+        parser.feed(b"a")
+        assert parser.buf is buffer
+    parser.feed(b"\r\n")
+    assert parser.pop() == (b"a" * 4096,)
