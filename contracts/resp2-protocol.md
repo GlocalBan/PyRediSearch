@@ -77,6 +77,8 @@ EXEC chốt thời gian khi bắt đầu thực thi, dùng chung cho kiểm tra 
 
 Mỗi thay đổi đồng bộ trên loop bao gồm kiểm tra trạng thái, KV, LRU, index, đánh dấu WATCH và tạo hiệu ứng journal. Không có `await` giữa các bước này. EXEC kiểm tra cả hết hạn và eviction, chạy tuần tự không xen lệnh client khác và ghi hiệu ứng trong một bản ghi. WATCH phải phát hiện cả tạo rồi xóa key vắng. Lệnh không hỗ trợ hoặc sai arity khi xếp hàng làm EXEC trả EXECABORT. Lỗi lúc thực thi nằm ở đúng vị trí trong mảng, không rollback lệnh đã chạy. Giới hạn số lệnh, request và kích thước câu trả lời giao dịch. Giải phóng subscription và WATCH khi đóng socket. Pub/Sub giao tối đa một lần.
 
+Khi bật AOF, máy chủ đợi mốc xác nhận của các lệnh đã gửi vào nhật ký trước khi thực thi PUBLISH, SUBSCRIBE hoặc UNSUBSCRIBE. Nếu ghi lỗi, máy chủ bỏ qua thao tác Pub/Sub đó và trả MISCONF. Khi đăng ký thành công, máy chủ đưa phản hồi SUBSCRIBE vào luồng TCP trước khi cho phiên khác gửi tin trên kênh vừa đăng ký. PUBLISH vẫn có thể mất khi kết nối đứt hoặc máy chủ dừng. AOF chỉ lưu thay đổi dữ liệu, không phát lại thông báo.
+
 Tương thích trong tập lệnh trên với `redis-cli -2` và `redis.Redis(protocol=2)`. Không cam kết tương thích binary AOF, module Redis Search hay toàn bộ Redis.
 
 ## Quản trị và giới hạn

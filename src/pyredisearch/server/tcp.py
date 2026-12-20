@@ -16,6 +16,7 @@ BATCH = 32
 BATCH_SECONDS = 0.002
 MAX_REPLY = 256 * 1024
 MISCONF = error("MISCONF journal failed, restart required")
+PUBSUB = (b"PUBLISH", b"SUBSCRIBE", b"UNSUBSCRIBE")
 DIAGNOSTICS = (b"AUTH", b"PING", b"ECHO", b"QUIT", b"INFO")
 
 
@@ -188,9 +189,16 @@ class Server:
                                 await self.db.replication.stream(reader, writer, request[1:])
                                 return
                             first = False
+                            pubsub = False
                             if log:
                                 requests += 1
-                                diagnostic = request[0].upper() in DIAGNOSTICS
+                                command = request[0].upper()
+                                diagnostic = command in DIAGNOSTICS
+                                pubsub = command in PUBSUB
+                                if pubsub:
+                                    # Delivery cannot be undone. Resolve prior writes before
+                                    # publishing or making a subscription visible to peers.
+                                    await log.barrier()
                                 while not diagnostic and log.full and not log.failed:
                                     await log.barrier()
                                 if log.failed:
@@ -199,7 +207,7 @@ class Server:
                                         out.extend(MISCONF)
                                         continue
                                 elif not diagnostic:
-                                    needs_barrier = True
+                                    needs_barrier = not pubsub
                             out.extend(self.db.execute(client, request))
                             if self.db.store.changes:
                                 changes = self.db.store.take_changes()
@@ -208,6 +216,9 @@ class Server:
                                     changes, frame, log.tail if log else None
                                 )
                                 del changes, frame
+                            # Enqueue the subscription ACK before yielding to other senders.
+                            if pubsub:
+                                break
                             # A wide search can cost more than an entire batch of cheap commands.
                             if client.closing or len(out) >= MAX_REPLY or monotonic() >= deadline:
                                 break

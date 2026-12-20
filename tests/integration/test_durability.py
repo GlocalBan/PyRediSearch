@@ -412,3 +412,85 @@ async def test_server_compacts_growing_log_and_recovers_concurrent_delta(
     disk.close()
     assert recovered.get(b"k") == Value(bytes([11]) * 100)
     assert recovered.index.search(b"du lieu", noaccents=True)[0] == 1
+
+
+@pytest.mark.parametrize("fail", [False, True])
+async def test_publish_waits_for_prior_write_and_skips_failed_batches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail: bool
+) -> None:
+    log = Journal(tmp_path / "log", "always")
+    server = Server(Database(journal=log))
+    port = await server.start()
+    original = log.disk.append
+    started, release = asyncio.Event(), threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def pause(frames: Iterable[bytes], durable: bool) -> None:
+        loop.call_soon_threadsafe(started.set)
+        if not release.wait(5) or fail:
+            raise OSError("simulated write failure")
+        original(frames, durable)
+
+    monkeypatch.setattr(log.disk, "append", pause)
+    try:
+        async with asyncio.timeout(4):
+            sub, listener = await asyncio.open_connection("127.0.0.1", port)
+            pub, sender = await asyncio.open_connection("127.0.0.1", port)
+            listener.write(encode((b"SUBSCRIBE", b"events")))
+            ack = b"*3\r\n$9\r\nsubscribe\r\n$6\r\nevents\r\n:1\r\n"
+            assert await sub.readexactly(len(ack)) == ack
+            sender.write(encode((b"SET", b"k", b"v")) + encode((b"PUBLISH", b"events", b"updated")))
+            await started.wait()
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(sub.read(1), 0.03)
+            release.set()
+            if fail:
+                assert (await pub.readline()).startswith(b"-MISCONF")
+                assert (await pub.readline()).startswith(b"-MISCONF")
+                listener.write(encode((b"PING",)))
+                assert await sub.readline() == PONG
+            else:
+                assert await pub.readline() == OK
+                assert await pub.readline() == b":1\r\n"
+                event = encode((b"message", b"events", b"updated"))
+                assert await sub.readexactly(len(event)) == event
+    finally:
+        release.set()
+        listener.close()
+        sender.close()
+        await server.close()
+
+
+async def test_subscription_becomes_visible_only_when_ack_can_be_sent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = Journal(tmp_path / "log", "always")
+    server = Server(Database(journal=log))
+    port = await server.start()
+    waiting, release = asyncio.Event(), asyncio.Event()
+    original = log.barrier
+
+    async def hold() -> bool:
+        waiting.set()
+        await release.wait()
+        return await original()
+
+    monkeypatch.setattr(log, "barrier", hold)
+    try:
+        async with asyncio.timeout(4):
+            sub, listener = await asyncio.open_connection("127.0.0.1", port)
+            listener.write(encode((b"SET", b"ready", b"1")) + encode((b"SUBSCRIBE", b"events")))
+            await waiting.wait()
+            assert not server.db.sessions.subscribers
+            release.set()
+            ack = OK + b"*3\r\n$9\r\nsubscribe\r\n$6\r\nevents\r\n:1\r\n"
+            assert await sub.readexactly(len(ack)) == ack
+            assert set(server.db.sessions.subscribers) == {b"events"}
+            listener.write(encode((b"UNSUBSCRIBE",)) + encode((b"PING",)))
+            end = b"*3\r\n$11\r\nunsubscribe\r\n$6\r\nevents\r\n:0\r\n" + PONG
+            assert await sub.readexactly(len(end)) == end
+            assert not server.db.sessions.subscribers
+    finally:
+        release.set()
+        listener.close()
+        await server.close()
