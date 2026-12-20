@@ -1,6 +1,7 @@
 import asyncio
 import os
 import threading
+import zlib
 from collections.abc import Iterable
 from pathlib import Path
 from typing import BinaryIO
@@ -180,7 +181,7 @@ def test_process_lock_and_failed_replace(tmp_path: Path, monkeypatch: pytest.Mon
 
     monkeypatch.setattr(os, "replace", fail)
     with pytest.raises(OSError):
-        disk.install(len(MAGIC), verify_snapshot(disk.tmp, ((b"k", Value(b"v")),)), len(MAGIC))
+        disk.install(len(MAGIC), verify_snapshot(disk.tmp, ((b"k", Value(b"v")),)), len(MAGIC), 0)
     disk.close()
     assert path.read_bytes() == original
 
@@ -254,7 +255,9 @@ def test_journals_and_rewrites_are_private_even_with_permissive_umask(tmp_path: 
             assert os.fstat(disk.lock.fileno()).st_mode & 0o777 == 0o600
             write_snapshot(disk.tmp, ((b"k", Value(b"v")),))
             assert disk.tmp.stat().st_mode & 0o777 == 0o600
-            disk.install(len(MAGIC), verify_snapshot(disk.tmp, ((b"k", Value(b"v")),)), len(MAGIC))
+            disk.install(
+                len(MAGIC), verify_snapshot(disk.tmp, ((b"k", Value(b"v")),)), len(MAGIC), 0
+            )
             assert path.stat().st_mode & 0o777 == 0o600
         finally:
             disk.close()
@@ -482,7 +485,102 @@ def test_install_checks_live_delta_and_verified_image(
 
             monkeypatch.setattr("shutil.copyfileobj", damage)
         with pytest.raises(OSError):
-            disk.install(offset, verified, offset + len(frame))
+            disk.install(offset, verified, offset + len(frame), zlib.crc32(frame))
         assert path.read_bytes() == MAGIC + frame
     finally:
         disk.close()
+
+
+@pytest.mark.parametrize("fault", ["flip", "swap", "valid-replacement"])
+async def test_rewrite_rejects_damage_already_in_source_delta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    path = tmp_path / "log"
+    store = Store()
+    log = Journal(path, "always")
+    await log.start(store)
+    release = threading.Event()
+
+    def paused(file: Path, snapshot: Snapshot) -> None:
+        assert release.wait(5)
+        write_snapshot(file, snapshot)
+
+    monkeypatch.setattr(module, "write_snapshot", paused)
+    try:
+        store.put(b"before", Value(b"start"))
+        prefix = log.submit(store.take_changes())
+        assert log.compact(store) and log.rewrite
+        # The first append batch straddles the snapshot cut.
+        first = log.submit(((b"k", Value(b"1")),))
+        assert await log.barrier()
+        second = log.submit(((b"k", Value(b"2")),))
+        assert await log.barrier()
+        if fault == "swap":
+            damaged = second + first
+        elif fault == "valid-replacement":
+            damaged = first + encode(((b"k", Value(b"3")),))
+        else:
+            damaged = first + second[:-1] + b"!"
+        original = path.stat().st_ino
+        with path.open("r+b") as stream:
+            stream.seek(len(MAGIC) + len(prefix))
+            stream.write(damaged)
+        release.set()
+        await log.rewrite
+        assert log.failed and log.rewrite_status == "failed"
+        assert not await log.barrier()
+        assert log.rewrite_failures == 1 and log.rewrites == 0
+        assert path.stat().st_ino == original
+    finally:
+        release.set()
+        await log.close()
+
+
+async def test_delta_verification_spans_blocks_and_excludes_inflight_prefix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "log"
+    log = Journal(path, "always")
+    store = Store()
+    await log.start(store)
+    loop = asyncio.get_running_loop()
+    writing = asyncio.Event()
+    append, install = threading.Event(), threading.Event()
+    original = log.disk.append
+
+    def pause(frames: Iterable[bytes], durable: bool) -> None:
+        loop.call_soon_threadsafe(writing.set)
+        assert append.wait(5)
+        original(frames, durable)
+
+    def snapshot(file: Path, image: Snapshot) -> None:
+        assert install.wait(5)
+        write_snapshot(file, image)
+
+    monkeypatch.setattr(log.disk, "append", pause)
+    monkeypatch.setattr(module, "write_snapshot", snapshot)
+    try:
+        store.put(b"prefix", Value(b"before"))
+        log.submit(store.take_changes())
+        await asyncio.wait_for(writing.wait(), 3)
+        assert log.compact(store) and log.rewrite
+        append.set()
+        for key, data in [(b"large", bytes(1 << 20)), (b"last", b"end")]:
+            store.put(key, Value(data))
+            log.submit(store.take_changes())
+            assert await log.barrier()
+        install.set()
+        await log.rewrite
+        assert log.rewrites == 1 and not log.failed
+        assert log.delta is None
+        store.put(b"later", Value(b"after"))
+        log.submit(store.take_changes())
+        assert await log.barrier()
+    finally:
+        append.set()
+        install.set()
+        await log.close()
+    restored = Store()
+    with path.open("rb") as source:
+        assert replay(source, restored, repair=False) == log.end
+    assert list(restored.items()) == list(store.items())

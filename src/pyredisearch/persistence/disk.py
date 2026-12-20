@@ -5,6 +5,7 @@ import logging
 import os
 import shutil
 import stat
+import zlib
 from collections.abc import Iterable
 from pathlib import Path
 from typing import BinaryIO
@@ -155,7 +156,9 @@ class Disk:
         else:
             self.file.flush()
 
-    def install(self, offset: int, verified: os.stat_result, journal_end: int) -> int:
+    def install(
+        self, offset: int, verified: os.stat_result, journal_end: int, delta_crc: int
+    ) -> int:
         # The writer is paused only for the delta and atomic handover.
         self.file.seek(offset)
         replacement = open(self.tmp, "r+b", opener=_private)
@@ -177,13 +180,17 @@ class Disk:
                 raise OSError("incomplete rewrite delta")
             self.file.seek(offset)
             replacement.seek(verified.st_size)
+            checksum = 0
             remaining = journal_end - offset
             while remaining:
                 size = min(remaining, 1 << 20)
                 chunk = self.file.read(size)
                 if len(chunk) != size or replacement.read(size) != chunk:
                     raise OSError("rewrite delta mismatch")
+                checksum = zlib.crc32(chunk, checksum)
                 remaining -= size
+            if checksum != delta_crc:
+                raise OSError("source delta differs from submitted frames")
 
             os.replace(self.tmp, self.path)
         except BaseException:

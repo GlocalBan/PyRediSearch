@@ -2,6 +2,8 @@
 
 import asyncio
 import logging
+import zlib
+from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
 
@@ -11,6 +13,19 @@ from pyredisearch.storage.store import Effects, Store
 
 type Ticket = asyncio.Event
 MAX_PENDING = 32 << 20
+
+
+@dataclass(slots=True)
+class RewriteDelta:
+    start: int
+    checksum: int = 0
+
+    def include(self, position: int, batch: list[bytes]) -> None:
+        # A queued batch can span the cut. Only complete frames after it count.
+        for frame in batch:
+            if position >= self.start:
+                self.checksum = zlib.crc32(frame, self.checksum)
+            position += len(frame)
 
 
 class Journal:
@@ -28,6 +43,7 @@ class Journal:
         self.io = asyncio.Lock()
         self.worker: asyncio.Task[None] | None = None
         self.rewrite: asyncio.Task[None] | None = None
+        self.delta: RewriteDelta | None = None
         self.tail: Ticket | None = None
         self.pending = self.end = self.syncs = 0
         self.failed = self.dirty = False
@@ -72,12 +88,13 @@ class Journal:
         snapshot = tuple(store.items())
         # Each queued byte is accounted for, including the batch inside to_thread.
         self.rewrite_status = "running"
-        self.rewrite = asyncio.create_task(
-            self._rewrite(snapshot, self.end + self.pending, self.tail)
-        )
+        self.delta = RewriteDelta(self.end + self.pending)
+        self.rewrite = asyncio.create_task(self._rewrite(snapshot, self.delta, self.tail))
         return True
 
-    async def _rewrite(self, snapshot: Snapshot, offset: int, target: Ticket | None) -> None:
+    async def _rewrite(
+        self, snapshot: Snapshot, delta: RewriteDelta, target: Ticket | None
+    ) -> None:
         try:
             await asyncio.to_thread(write_snapshot, self.disk.tmp, snapshot)
             verified = await asyncio.to_thread(verify_snapshot, self.disk.tmp, snapshot)
@@ -90,7 +107,7 @@ class Journal:
                     return
                 try:
                     self.end = self.base_size = await asyncio.to_thread(
-                        self.disk.install, offset, verified, self.end
+                        self.disk.install, delta.start, verified, self.end, delta.checksum
                     )
                 except OSError:
                     self.failed = True
@@ -102,6 +119,7 @@ class Journal:
             self.rewrite_status = "failed"
             logging.exception("AOF rewrite failed")
         finally:
+            self.delta = None
             if self.rewrite_status == "failed":
                 self.rewrite_failures += 1
                 self.retry_after = monotonic() + 60
@@ -121,6 +139,15 @@ class Journal:
             batch.append(self.queue.get_nowait())
         return batch
 
+    def _append(
+        self, batch: list[bytes], durable: bool, position: int, delta: RewriteDelta | None
+    ) -> None:
+        # Accumulate from immutable input in the I/O worker. The install reads
+        # the checksum under the same lock, never including pending writes.
+        if delta is not None:
+            delta.include(position, batch)
+        self.disk.append(batch, durable)
+
     async def _write(self) -> None:
         while True:
             try:
@@ -135,7 +162,7 @@ class Journal:
                         self.policy == "everysec" and monotonic() >= self.last_sync + 1
                     )
                     try:
-                        await asyncio.to_thread(self.disk.append, batch, durable)
+                        await asyncio.to_thread(self._append, batch, durable, self.end, self.delta)
                         self.end += count
                         self.dirty = not durable
                         if durable:
