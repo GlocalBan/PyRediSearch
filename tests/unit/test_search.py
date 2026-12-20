@@ -477,3 +477,41 @@ def test_common_terms_keep_id_and_length_together_after_reinsertion() -> None:
             total, hits = idx.search(query.encode(), offset, count)
             assert total == 256
             assert [key for key, _ in hits] == [key for _, key in expected[offset : offset + count]]
+
+
+def test_universal_terms_share_length_order_only_until_document_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = 1
+    store = Store(clock=lambda: now)
+    idx = store.index
+    for i in reversed(range(150)):
+        store.put(i.to_bytes(2), doc("điện mây khác"))
+    first = idx.search(b"dien", 0, 10, noaccents=True)[1]
+    assert [k for k, _ in first] == [i.to_bytes(2) for i in range(10)]
+
+    def rescan(*args: object, **kwargs: object) -> Never:
+        raise AssertionError("rescanned unchanged document lengths")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(heapq, "nsmallest", rescan)
+        store.put(b"string", Value(b"ignored"))
+        assert idx.search("mây".encode(), 2, 5)[1] == first[2:7]
+        pair = idx.search(b"dien AND may", 0, 10, noaccents=True)
+        assert pair == (150, [(key, score * 2) for key, score in first])
+        with pytest.raises(index.SearchLimit):
+            idx.search("mây".encode(), work=index.SearchWork(149))
+
+    def top() -> bytes:
+        return idx.search("mây".encode(), 0, 1)[1][0][0]
+
+    assert idx.search("mây".encode(), 140, 10)[1][-1][0] == (149).to_bytes(2)
+    store.put(b"temp", doc("mây", until=2))
+    assert top() == b"temp"
+    now = 2
+    store.expire_due()
+    assert top() == b"\0\0"
+    store.put(b"\0\0", doc("mây thêm nhiều từ"))
+    assert top() == b"\0\1"
+    store.delete(b"\0\1")
+    assert top() == b"\0\2"

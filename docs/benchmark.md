@@ -214,6 +214,12 @@ Chạy `uv run python -m benchmarks.term` trên Python 3.13.5 với 20.000 tài 
 
 Khi từ xuất hiện đúng một lần trong từng tài liệu khớp, điểm BM25 giảm theo độ dài tài liệu. Với từ có ít nhất 128 tài liệu khớp, máy chủ kiểm tra điều kiện này rồi chọn trang theo độ dài và ID trước khi tính điểm. Trường hợp `other` có tần suất khác nhau nên vẫn tính điểm trên mọi tài liệu khớp. Thời gian đo của trường hợp này tăng khoảng 1,4%. Truy vấn `LIMIT 0 0` không xếp hạng. Trong bảng, mỗi từ đã có danh sách ID riêng nên chỉ cần đọc độ dài. Biểu thức Boolean và gộp nhiều cách viết khi tìm không dấu vẫn có thể cần duyệt tập ID.
 
+### Tái sử dụng thứ tự khi truy vấn lặp lại
+
+Nếu tất cả từ có điểm đều xuất hiện đúng một lần trong từng tài liệu và toàn bộ kho khớp truy vấn, các truy vấn này có chung thứ tự theo độ dài rồi ID. Chỉ mục giữ tối đa 1.000 cặp độ dài và ID, theo trang lớn nhất đã yêu cầu. Thêm, xóa, thay thế hay làm hết hạn tài liệu đều xóa danh sách này. Mỗi truy vấn vẫn kiểm tra tần suất, tính lại điểm cho trang trả về và chịu cùng giới hạn công việc. Không lưu câu truy vấn hay điểm BM25.
+
+Trong một lần chạy `benchmarks.term` với Python 3.13.5, trung vị 100 lần lấy 10 kết quả cho `base` giảm từ 1.310,863 µs ở `8936747` xuống 77,409 µs sau khi đã dựng thứ tự. Danh sách và 1.000 tuple chiếm 64.856 byte theo `sys.getsizeof`, dùng lại các đối tượng độ dài và ID sẵn có. Truy vấn đầu tiên sau khi dữ liệu thay đổi vẫn phải chọn lại trang. Không áp dụng số đo này cho từ chỉ khớp một phần kho hay xuất hiện nhiều lần trong cùng một tài liệu.
+
 ## Đo lại với fsync always ngày 20/12/2026
 
 Chạy `uv run python -m benchmarks.run --fsync always --runs 3` trên cùng máy Linux, Python 3.13.5, filesystem ext4, qua TCP loopback. So sánh [mốc 573d0da](benchmark-always-base.json) và [bản đã tối ưu xử lý lệnh](benchmark-always.json). Tệp `benchmarks/run.py` giống nhau ở hai lần đo. Mỗi lượt KV có 50 kết nối, 51.200 lệnh chia đều SET và GET. Bảng dùng trung vị của ba lượt cho từng chỉ số. p95 và p99 tính bằng ms của cả lô.

@@ -168,8 +168,18 @@ class Index:
         self.docs: dict[bytes, Counter[str]] = {}
         self.lengths: dict[bytes, int] = {}
         self.total = 0
+        self._shortest: list[tuple[int, bytes]] = []
+
+    def _by_length(self, limit: int) -> list[tuple[int, bytes]]:
+        # Universal single-occurrence terms share this order. Retain only the
+        # largest requested prefix (at most 1000 pairs), never query scores.
+        if len(self._shortest) < min(limit, len(self.lengths)):
+            sizes = zip(self.lengths.values(), self.lengths, strict=True)
+            self._shortest = heapq.nsmallest(limit, sizes)
+        return self._shortest[:limit]
 
     def add(self, key: bytes, terms: Counter[str]) -> None:
+        self._shortest.clear()
         self.docs[key] = terms
         self.lengths[key] = size = terms.total()
         self.total += size
@@ -180,6 +190,7 @@ class Index:
             self.postings[word][key] = tf
 
     def remove(self, key: bytes) -> None:
+        self._shortest.clear()
         self.total -= self.lengths.pop(key)
         for word in self.docs.pop(key):
             posting = self.postings[word]
@@ -301,12 +312,10 @@ class Index:
             # All frequencies are positive. A sum equal to df proves that
             # shorter documents rank first, with the same binary tie-break.
             if df >= 128 and next(reversed(matches.values())) == 1 and sum(matches.values()) == df:
-                sizes = (
-                    zip(lengths.values(), lengths, strict=True)
-                    if df == n
-                    else ((lengths[key], key) for key in matches)
-                )
-                page = heapq.nsmallest(offset + count, sizes)
+                if df == n:
+                    page = self._by_length(offset + count)
+                else:
+                    page = heapq.nsmallest(offset + count, ((lengths[key], key) for key in matches))
                 return df, [
                     (key, -factor / (1 + (0.3 + scale * size))) for size, key in page[offset:]
                 ]
@@ -348,7 +357,7 @@ class Index:
         sparse = min(total, entries) <= MAX_SCORES and entries * 3 <= pairs
         work.charge(entries if sparse else pairs)
         if total == n and entries == pairs and all(sum(p.values()) == n for p, _ in weights):
-            page = heapq.nsmallest(limit, zip(lengths.values(), lengths, strict=True))
+            page = self._by_length(limit)
             hits = []
             for size, key in page[offset:]:
                 k = 0.3 + scale * size
