@@ -117,3 +117,28 @@ async def test_work_limit_is_shared_by_exec_and_resets_for_next_request() -> Non
             assert info["max_search_work"] == info["search_limit_rejections"] == 2
     finally:
         await server.close()
+
+
+async def test_count_only_respects_expiry_and_transaction_changes() -> None:
+    now = 50
+    server = Server(Database(Store(clock=lambda: now), max_search_work=1))
+    port = await server.start()
+    try:
+        async with Redis(host="127.0.0.1", port=port, protocol=2) as r:
+            call: Callable[..., Awaitable[object]] = r.execute_command
+            await call("FT.ADD", "x", "dữ liệu", "PX", 100)
+            await call("FT.ADD", "y", "dữ liệu")
+            count = ("FT.SEARCH", "du", "NOACCENTS", "WITHSCORES", "LIMIT", 0, 0)
+            assert await call(*count) == [2]
+            with pytest.raises(ResponseError, match="search work limit"):
+                await call("FT.SEARCH", "du", "NOACCENTS")
+            now = 150
+            assert await call(*count) == [1]
+            async with r.pipeline() as pipe:
+                pipe.execute_command(*count)
+                pipe.set("y", "plain")
+                pipe.execute_command(*count)
+                assert await pipe.execute() == [[1], True, [0]]
+            assert not server.db.store.index.docs
+    finally:
+        await server.close()

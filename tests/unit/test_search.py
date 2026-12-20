@@ -1,3 +1,4 @@
+import heapq
 import math
 from collections.abc import Iterator
 from typing import Any, Never
@@ -352,3 +353,45 @@ def test_search_work_charged_before_merged_ids_and_ranking() -> None:
     assert idx.search(b"ma AND missing", work=index.SearchWork(1)) == (0, [])
     with pytest.raises(SearchError, match="work limit"):
         idx.search(b"ma", 10, noaccents=True, work=index.SearchWork(19))
+
+
+@pytest.mark.parametrize(
+    ("query", "fold"),
+    [
+        (b"common", False),
+        (b"missing", False),
+        (b"NOT missing", False),
+        (b"ma OR red", True),
+        (b"ma AND NOT blue", True),
+        (b"NOT (red OR blue)", False),
+        (b"NOT (NOT red AND green)", False),
+    ],
+)
+def test_count_only_matches_ranked_total_without_ranking(
+    monkeypatch: pytest.MonkeyPatch, query: bytes, fold: bool
+) -> None:
+    s = Store()
+    for i, words in enumerate(("red ma má", "blue má", "mã green", "green")):
+        s.put(bytes([i]), doc(f"common {words}"))
+    expected = s.index.search(query, noaccents=fold)[0]
+
+    def reject(*args: object) -> Never:
+        raise AssertionError("count should skip scoring and top-k")
+
+    monkeypatch.setattr(heapq, "nsmallest", reject)
+    monkeypatch.setattr(math, "log1p", reject)
+    assert s.index.search(query, 0, 0, noaccents=fold) == (expected, [])
+
+
+def test_count_only_work_charges_filter_and_accent_expansion() -> None:
+    store = Store()
+    for key, text in [(b"x", "ma red"), (b"y", "má red"), (b"z", "green")]:
+        store.put(key, doc(text))
+    work = index.SearchWork(4)
+    assert store.index.search(b"ma AND red", 0, 0, noaccents=True, work=work) == (2, [])
+    assert work.remaining == 0
+    assert store.index.search(b"NOT green", 0, 0, work=work) == (2, [])
+    with pytest.raises(SearchError, match="work limit"):
+        store.index.search(b"ma", 0, 0, noaccents=True, work=work)
+    with pytest.raises(SearchError, match="invalid LIMIT"):
+        store.index.search(b"ma", 1, 0)

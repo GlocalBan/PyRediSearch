@@ -231,7 +231,9 @@ class Index:
         noaccents: bool = False,
         work: SearchWork | None = None,
     ) -> tuple[int, list[tuple[bytes, float]]]:
-        if not (offset >= 0 and 1 <= count <= 100 and offset + count <= 1000):
+        if (offset, count) != (0, 0) and not (
+            offset >= 0 and 1 <= count <= 100 and offset + count <= 1000
+        ):
             raise SearchError("ERR invalid LIMIT")
         query = Query(raw, noaccents=noaccents)
         work = work or SearchWork(0)
@@ -245,7 +247,7 @@ class Index:
             if not matches:
                 return 0, []
             df = len(matches)
-            if df <= offset:
+            if not count or df <= offset:
                 return df, []
             work.charge(df)
             factor = -math.log1p((n - df + 0.5) / (df + 0.5)) * 2.2
@@ -261,7 +263,7 @@ class Index:
             return df, [(key, -score) for score, key in ranked[offset:]]
         ids, excluded = self._select(tree, postings, work)
         total = n - len(ids) if excluded else len(ids)
-        if total <= offset:
+        if not count or total <= offset:
             return total, []
         candidates: Iterable[bytes] = ids
         if excluded:

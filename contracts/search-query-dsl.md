@@ -17,6 +17,8 @@ unary = "NOT" , unary | "(" , expression , ")" | word ;
 
 Toán tử viết hoa, ngoặc có thể liền từ. Mặc định hai từ đứng cạnh nhau là AND. Ưu tiên NOT, AND, OR. NOT lấy phần bù trên tài liệu sống. Từ trùng chỉ tính điểm một lần, bỏ từ bị phủ định lẻ lần. Truy vấn tối đa 64 token, cấm query rỗng và cú pháp chưa hỗ trợ. LIMIT mặc định 0 10, offset không âm, count từ 1 đến 100, offset + count không quá 1.000. SUGGEST mặc định 10 và tối đa 100.
 
+Riêng `LIMIT 0 0` chỉ trả mảng một phần tử chứa tổng số tài liệu khớp, kể cả khi có `WITHSCORES`. Ví dụ `FT.SEARCH "du lieu NOT cu" NOACCENTS LIMIT 0 0` trả `[2]` nếu có hai tài liệu phù hợp. Máy chủ vẫn dọn tài liệu hết hạn, phân tích câu hỏi, gộp các cách viết và lọc theo biểu thức. Các bước này chịu giới hạn công việc như bình thường. Không tính BM25 hoặc sắp xếp ID. Với một từ đã có sẵn danh sách ID, máy chủ chỉ đọc kích thước danh sách. Khi truy vấn phủ định, lấy số tài liệu sống trừ số ID bị loại mà không tạo tập phần bù.
+
 ## Tìm không dấu theo từng truy vấn
 
 `NOACCENTS` cho phép gõ thiếu dấu tiếng Việt. Ví dụ `FT.SEARCH "dien NOT thoai" NOACCENTS` khớp “điện” và loại “điện thoại”. Có thể đặt `NOACCENTS` trước hoặc sau `WITHSCORES`. Mỗi tùy chọn chỉ xuất hiện một lần và đứng trước `LIMIT`. Tên tùy chọn không phân biệt hoa thường. Các toán tử trong câu hỏi vẫn theo ngữ pháp trên.
