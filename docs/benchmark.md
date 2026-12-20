@@ -175,3 +175,14 @@ Chạy `uv run python -m benchmarks.wide` trên Linux x86-64, Python 3.13.5, AOF
 Các từ nối bằng OR. Bảng dùng trung vị của từng phân vị trong ba lượt mỗi phiên bản. [CSV của sáu lượt](benchmark-wide.csv), mốc gốc `3653b7c`. Thứ tự sau, trước, trước, sau, sau, trước. Các lượt chạy tuần tự sau một cặp làm nóng, có tải ghi dài hạn trên cùng máy. Đường xử lý một từ giữ nguyên và dùng làm đối chứng. Dao động ở ca này cho thấy p99 GET cũng chịu ảnh hưởng từ máy chạy thử. Chỉ có 10 mẫu tìm kiếm mỗi ca mỗi lượt. Không dùng p95 của 10 mẫu này làm mục tiêu vận hành.
 
 Khi mọi từ có điểm đều xuất hiện đúng một lần trong mọi tài liệu và truy vấn khớp toàn bộ kho, BM25 giảm theo độ dài. Có thể chọn theo độ dài và ID rồi chỉ tính điểm trang cần trả. Với truy vấn mà tối đa một phần ba số cặp từ và tài liệu cần chấm có mặt trong chỉ mục, máy chủ có thể cộng trực tiếp từ danh sách ID của từng từ theo thứ tự cố định. Bảng điểm tạm giới hạn 65.536 ID. Khi không thỏa các điều kiện trên, máy chủ vẫn chấm theo từng ứng viên. Các ca có tần suất và độ dài khác nhau được kiểm riêng về tính đúng. Không áp dụng trực tiếp mức giảm trong bảng cho dữ liệu tự nhiên.
+
+## Phát lại nhiều lần thay đổi TTL trên cùng tài liệu
+
+Chạy `uv run python -m benchmarks.expiry_replay`. Mỗi lượt giải mã 256 frame AOF, mỗi frame 7.090 byte, cùng tài liệu 512 từ khác nhau và hạn tuyệt đối tăng dần. Phép đo gồm đọc header, kiểm tra CRC, giải mã và áp dụng vào Store. Chế độ replica kiểm tra thêm ngân sách bộ nhớ. Sau mỗi lượt, kiểm tra nội dung, thời hạn và việc dọn chỉ mục khi hết hạn.
+
+| Trung vị 3 lượt trên cùng máy, Python 3.13.5 | Trước (µs/frame) | Tái sử dụng chỉ mục (µs/frame) |
+|---|---:|---:|
+| Replica | 1.307,836 | 5,763 |
+| AOF | 1.279,286 | 5,762 |
+
+Mốc trước là `6606c9a`. Chỉ tận dụng chỉ mục khi cả hai giá trị đều là tài liệu còn hạn với nội dung trùng từng byte. Kết quả đo riêng chi phí CPU trong bộ nhớ, không bao gồm TCP, đọc đĩa hay fsync. Dung lượng trên đường truyền và trong AOF vẫn như cũ.

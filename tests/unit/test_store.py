@@ -109,3 +109,48 @@ def test_discarded_store_releases_payloads_without_cyclic_collection() -> None:
     finally:
         if enabled:
             gc.enable()
+
+
+@pytest.mark.parametrize("replica", [True, False])
+def test_document_deadline_replay_reuses_index_and_preserves_order(replica: bool) -> None:
+    store = Store(clock=lambda: 1)
+    body = "dữ liệu dữ".encode()
+    store.apply(((b"a", Value(body, True, 10)), (b"b", Value(b"v"))))
+    store.budget = store.used
+    terms = store.index.docs[b"a"]
+    postings = store.index.postings["dữ"]
+    for deadline in [0, *range(15, 250), 0, 500]:
+        value = Value(memoryview(body).tobytes(), True, deadline)
+        store.apply(((b"a", value),), check_budget=replica)
+        assert store.index.docs[b"a"] is terms
+        assert store.index.postings["dữ"] is postings
+        assert postings[b"a"] == 2
+        assert store.used == store.budget
+        assert store.timed == int(bool(deadline))
+        assert list(store.items()) == [(b"b", Value(b"v")), (b"a", value)]
+        assert not store.changes
+    store.expire_due(now=499)
+    assert store.index.search(b"du", noaccents=True)[0] == 1
+    store.expire_due(now=500)
+    assert not store.index.docs and not store.index.postings and not store.timers
+
+
+def test_retiming_is_atomic_with_other_effects_and_respects_types() -> None:
+    now = 1
+    store = Store(clock=lambda: now)
+    store.apply(((b"a", Value(b"cloud", True, 10)), (b"b", Value(b"cloud"))))
+    store.budget = store.used
+    before = list(store.items())
+    update = (b"a", Value(b"cloud", True, 30))
+    with pytest.raises(ValueError, match="insufficient"):
+        store.apply((update, (b"b", Value(b"cloud", True))), check_budget=True)
+    with pytest.raises(ValueError, match="UTF-8"):
+        store.apply((update, (b"c", Value(b"\xff", True))), check_budget=True)
+    assert list(store.items()) == before and store.timers == [(10, b"a")]
+    now = 10
+    store.apply((update,), check_budget=True)
+    assert store.expired == 1 and store.get(b"a") == update[1]
+    store.apply(((b"a", Value(b"cloud")), (b"b", Value(b"cloud", True))), check_budget=True)
+    assert set(store.index.docs) == {b"b"}
+    store.apply(((b"b", Value(b"cloud", True, 10)),), check_budget=True)
+    assert not store.index.docs and not store.timed

@@ -147,16 +147,19 @@ class Store:
             self._remove(self.nodes[key], track=True)
             return True
         node = self.nodes[key]
-        if value.until:
-            self.timed -= 1
-        node.value = replace(value, until=until or 0)
-        if until is None:
-            self._trim()
-        else:
-            self._timer(node)
-        self.invalidate(key)
+        self._retime(node, replace(value, until=until or 0))
         self.changes[key] = node.value
         return True
+
+    def _retime(self, node: Node, value: Value) -> None:
+        if node.value.until:
+            self.timed -= 1
+        node.value = value
+        if value.until:
+            self._timer(node)
+        else:
+            self._trim()
+        self.invalidate(node.key)
 
     def put(self, key: bytes, value: Value, *, replay: bool = False) -> None:
         terms = analyze(value.data) if value.doc else None
@@ -185,11 +188,25 @@ class Store:
         self.invalidate(key)
 
     def apply(self, effects: Effects, *, check_budget: bool = False) -> None:
-        # Analyze before changing any key, including documents that expired in transit.
-        docs = {
-            key: analyze(value.data) for key, value in effects if value is not None and value.doc
-        }
         now = self.clock()
+        # Validate the entire frame before mutation. An identical live document has
+        # already passed analysis and its index and memory charge are still valid.
+        docs: dict[bytes, Counter[str]] = {}
+        reusable: dict[bytes, Node] = {}
+        for key, value in effects:
+            if value is None or not value.doc:
+                continue
+            old = self.nodes.get(key)
+            if (
+                old is not None
+                and old.value.doc
+                and (not old.value.until or old.value.until > now)
+                and (not value.until or value.until > now)
+                and old.value.data == value.data
+            ):
+                reusable[key] = old
+            else:
+                docs[key] = analyze(value.data)
         if check_budget:
             if self.timers:
                 self.expire_due(now=now)
@@ -197,6 +214,8 @@ class Store:
             # earlier insertion, so check the net cost before mutating any live key.
             projected = self.used
             for key, value in effects:
+                if key in reusable:
+                    continue
                 if (old := self.nodes.get(key)) is not None:
                     projected -= old.cost
                 if value is not None and (not value.until or value.until > now):
@@ -207,6 +226,11 @@ class Store:
             if value is None or (value.until and value.until <= now):
                 if (old := self.nodes.get(key)) is not None:
                     self._remove(old, track=False)
+            elif (node := reusable.get(key)) is not None:
+                # Match the LRU order of a normal replayed replacement.
+                node.unlink()
+                node.append_to(self.root)
+                self._retime(node, value)
             else:
                 self._put(key, value, docs.get(key), replay=True)
 
