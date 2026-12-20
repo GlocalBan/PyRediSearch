@@ -1,4 +1,5 @@
 import asyncio
+from typing import Literal
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -293,3 +294,77 @@ async def test_partial_batch_keeps_sequence_and_limits_each_buffer() -> None:
     assert b"".join(writes) == manifest(True, HISTORY, 301, 271) + records + OFFSET.pack(301) + END
     assert max(map(len, writes)) <= WRITE_CHUNK
     assert len(writes) < 16
+
+
+@pytest.mark.parametrize("numbered", [False, True])
+async def test_live_batches_stop_at_journal_fence(numbered: bool) -> None:
+    from pyredisearch.protocol.resp import WRITE_CHUNK
+    from pyredisearch.protocol.sync import HELLO
+
+    link = Database().replication
+    link.history = HISTORY
+    writer = Mock(spec=asyncio.StreamWriter)
+    writer.is_closing.return_value = False
+    writer.transport.get_write_buffer_size.return_value = 0
+    writer.drain = AsyncMock()
+    gate = asyncio.Event()
+    waiting = asyncio.Event()
+
+    class Fence(asyncio.Event):
+        async def wait(self) -> Literal[True]:
+            waiting.set()
+            return await super().wait()
+
+    fence = Fence()
+    args = (b"", OFFSET.pack(0)) if numbered else ()
+    sender = asyncio.create_task(link._send(writer, args))
+    try:
+        await asyncio.sleep(0)
+        feed = next(iter(link.feeds))
+        expected = manifest(False, HISTORY, 0, 0) if numbered else HELLO
+        expected += (OFFSET.pack(0) if numbered else b"") + END
+        gate.set()
+        frames = [encode(((b"k", Value(i.to_bytes(2) * 500)),)) for i in range(301)]
+        for i, frame in enumerate(frames, 1):
+            feed.send(frame, gate)
+            expected += (OFFSET.pack(i) if numbered else b"") + frame
+        feed.send(ONE[OFFSET.size :], fence)
+        await asyncio.wait_for(waiting.wait(), 2)
+        writes = [call.args[0] for call in writer.write.call_args_list]
+        assert b"".join(writes) == expected
+        assert max(map(len, writes)) <= WRITE_CHUNK
+        assert len(writes) < 16
+        assert feed.pending == len(ONE) - OFFSET.size
+
+        def stop() -> None:
+            writer.is_closing.return_value = True
+
+        writer.drain.side_effect = stop
+        fence.set()
+        await asyncio.wait_for(sender, 2)
+        expected += (OFFSET.pack(302) if numbered else b"") + ONE[OFFSET.size :]
+        assert b"".join(call.args[0] for call in writer.write.call_args_list) == expected
+        assert not feed.pending
+    finally:
+        sender.cancel()
+        await asyncio.gather(sender, return_exceptions=True)
+
+
+@pytest.mark.parametrize("size", [1, MAX_BULK])
+def test_live_feed_limits_and_large_frame_identity(size: int) -> None:
+    writer = Mock(spec=asyncio.StreamWriter)
+    writer.is_closing.return_value = False
+    feed = replication.Feed(writer)
+    data = b"v" * size
+    count = min(4096, (16 << 20) // size)
+    for _ in range(count):
+        feed.send(data, None)
+    writer.transport.abort.assert_not_called()
+    feed.send(data, None)
+    writer.transport.abort.assert_called_once()
+    assert feed.pending == size * count
+    if size == MAX_BULK:
+        assert feed.write_ready(7, numbered=True) == 8
+        assert writer.write.call_args_list[0].args[0] == OFFSET.pack(8)
+        assert writer.write.call_args_list[1].args[0] is data
+        assert feed.pending == size * (count - 1)

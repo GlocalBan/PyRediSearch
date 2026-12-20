@@ -36,17 +36,47 @@ MAX_HISTORY_BYTES = 16 << 20
 class Feed:
     def __init__(self, writer: asyncio.StreamWriter) -> None:
         self.writer = writer
-        self.queue: asyncio.Queue[tuple[bytes, Ticket | None]] = asyncio.Queue(4096)
+        self.queue: deque[tuple[bytes, Ticket | None]] = deque()
+        self.available = asyncio.Event()
         self.pending = 0
 
     def send(self, data: bytes, ticket: Ticket | None) -> None:
         if self.writer.is_closing():
             return
-        if self.queue.full() or self.pending + len(data) > 16 << 20:
+        if len(self.queue) >= MAX_HISTORY_FRAMES or self.pending + len(data) > MAX_HISTORY_BYTES:
             self.writer.transport.abort()
             return
         self.pending += len(data)
-        self.queue.put_nowait((data, ticket))
+        self.queue.append((data, ticket))
+        self.available.set()
+
+    def write_ready(self, position: int, *, numbered: bool) -> int:
+        """Send one bounded run without removing a frame still waiting for ACK."""
+        parts: list[bytes] = []
+        size = 0
+        for _ in range(min(128, len(self.queue))):
+            data, ticket = self.queue[0]
+            if ticket is not None and not ticket.is_set():
+                break
+            length = len(data) + (OFFSET.size if numbered else 0)
+            if size and size + length > WRITE_CHUNK:
+                break
+            self.queue.popleft()
+            self.pending -= len(data)
+            position += 1
+            if numbered:
+                parts.append(OFFSET.pack(position))
+            parts.append(data)
+            size += length
+        if not self.queue:
+            self.available.clear()
+        if size > WRITE_CHUNK:
+            # One large frame. Avoid copying it just to prepend its offset.
+            for part in parts:
+                self.writer.write(part)
+        else:
+            self.writer.write(b"".join(parts))
+        return position
 
     async def drain(self) -> None:
         async with asyncio.timeout(5):
@@ -187,22 +217,23 @@ class Replication:
             while not writer.is_closing():
                 if db.journal and db.journal.failed:
                     return
-                try:
-                    async with asyncio.timeout(1):
-                        data, ticket = await feed.queue.get()
-                except TimeoutError:
-                    data = END
-                else:
-                    feed.pending -= len(data)
-                    if ticket is not None:
-                        await ticket.wait()
-                        if db.journal and db.journal.failed:
-                            return
-                    target += 1
-                if args:
-                    writer.write(OFFSET.pack(target))
-                writer.write(data)
+                if not feed.queue:
+                    try:
+                        async with asyncio.timeout(1):
+                            await feed.available.wait()
+                    except TimeoutError:
+                        writer.write(OFFSET.pack(target) + END if args else END)
+                        await feed.drain()
+                        continue
+                ticket = feed.queue[0][1]
+                if ticket is not None:
+                    await ticket.wait()
+                if writer.is_closing() or (db.journal and db.journal.failed):
+                    return
+                target = feed.write_ready(target, numbered=bool(args))
                 await feed.drain()
+                if feed.queue:
+                    await asyncio.sleep(0)
         finally:
             self.feeds.discard(feed)
 
