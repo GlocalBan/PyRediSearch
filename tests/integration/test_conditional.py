@@ -336,3 +336,23 @@ def test_ft_del_at_expiry_boundary_records_deletion() -> None:
     assert db.execute(Session(), (b"FT.DEL", b"d")) == b":1\r\n"
     assert db.store.take_changes() == ((b"d", None),)
     assert not db.store.expired
+
+
+@pytest.mark.parametrize(
+    ("command", "budget", "expected"),
+    [
+        ((b"SET", b"k", b"1", b"NX", b"PX", b"10"), 260, Value(b"1", until=110)),
+        ((b"FT.ADD", b"k", b"x", b"PX", b"10"), 372, Value(b"x", True, 110)),
+    ],
+)
+def test_expiry_and_lru_admission_use_the_same_clock(
+    command: tuple[bytes, ...], budget: int, expected: Value
+) -> None:
+    store = Store(budget, clock=iter([100, 101]).__next__)
+    db = Database(store)
+    store.put(b"a", Value(b"1"), replay=True)
+    store.put(b"b", Value(b"2", until=101), replay=True)
+    assert db.execute(Session(), command) == OK
+    assert dict(store.take_changes()) == {b"a": None, b"k": expected}
+    assert store.evicted == 1 and store.expired == 0
+    assert store.get(b"b") is None and store.expired == 1

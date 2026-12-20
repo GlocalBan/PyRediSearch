@@ -283,7 +283,7 @@ class Database:
         if until and until <= now:
             self.store.delete(key, now=now)
         else:
-            self.store.put(key, Value(data, until=until))
+            self.store.put(key, Value(data, until=until), now=now)
         return bulk_reply(old.data if old else None) if get else OK
 
     def expire(self, cmd: bytes, args: Request) -> bytes:
@@ -564,13 +564,15 @@ class Database:
                 applied = s.put_strings(zip(args[::2], args[1::2], strict=True), nx=nx)
                 return integer(int(applied)) if nx else OK
             case b"FT.ADD":
+                now = None
                 until = 0
                 if len(args) == 4:
                     unit = args[2].upper()
                     if unit not in (b"EX", b"PX"):
                         raise CommandError(SYNTAX)
-                    until = self.deadline(args[3], unit, positive=True)
-                s.put(args[0], Value(args[1], True, until))
+                    now = s.clock()
+                    until = self.deadline(args[3], unit, positive=True, now=now)
+                s.put(args[0], Value(args[1], True, until), now=now)
                 return OK
             case b"GET" | b"GETEX" | b"GETDEL":
                 key = args[0]
