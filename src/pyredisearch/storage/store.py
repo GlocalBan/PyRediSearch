@@ -161,6 +161,35 @@ class Store:
             self._trim()
         self.invalidate(node.key)
 
+    def put_strings(self, pairs: Iterable[tuple[bytes, bytes]], *, nx: bool) -> bool:
+        # Keep the last value and the order of the last occurrence of each key.
+        values: dict[bytes, Value] = {}
+        for key, data in pairs:
+            values.pop(key, None)
+            values[key] = Value(data)
+        now = self.clock()
+        if nx and any(self.get(key, now=now) is not None for key in values):
+            return False
+        required = sum(_cost(key, value, None) for key, value in values.items())
+        if required > self.budget:
+            raise CommandError("OOM batch exceeds maxmemory")
+
+        # All checks passed. Reclaim every target before selecting any LRU victims.
+        for key in values:
+            if (old := self.nodes.get(key)) is not None:
+                self._remove(old, track=False)
+        self._reserve(required, now=now)
+        for key, value in values.items():
+            self._put(key, value, None, replay=False)
+        return True
+
+    def _reserve(self, cost: int, *, now: int | None = None) -> None:
+        if self.used + cost > self.budget:
+            self.expire_due(now=now)
+        while self.used + cost > self.budget:
+            self._remove(self.root.next, track=True)
+            self.evicted += 1
+
     def put(self, key: bytes, value: Value, *, replay: bool = False) -> None:
         terms = analyze(value.data) if value.doc else None
         self._put(key, value, terms, replay=replay)
@@ -172,11 +201,7 @@ class Store:
         if (old := self.nodes.get(key)) is not None:
             self._remove(old, track=False)
         if not replay:
-            if self.used + cost > self.budget:
-                self.expire_due()
-            while self.used + cost > self.budget:
-                self._remove(self.root.next, track=True)
-                self.evicted += 1
+            self._reserve(cost)
             self.changes[key] = value
         node = Node(key, value, cost)
         node.append_to(self.root)

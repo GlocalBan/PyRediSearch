@@ -6,6 +6,7 @@ from pyredisearch.access import NOAUTH, NOPERM, WRONGPASS, Access
 from pyredisearch.observability.metrics import Metrics
 from pyredisearch.persistence.journal import Journal
 from pyredisearch.protocol.resp import (
+    MAX_FRAME,
     NIL,
     NULL_ARRAY,
     OK,
@@ -29,6 +30,7 @@ SYNTAX = "ERR syntax error"
 # Counts exclude the command name. Key lengths are checked before any mutation.
 EXPIRE_UNITS = {b"EXPIRE": b"EX", b"PEXPIRE": b"PX", b"EXPIREAT": b"EXAT", b"PEXPIREAT": b"PXAT"}
 TTL_READS = {b"TTL", b"PTTL", b"EXPIRETIME", b"PEXPIRETIME"}
+BATCH_WRITES = {b"MSET", b"MSETNX"}
 ARITIES = {
     b"AUTH": (1, 2),
     b"REPLICAOF": (2, 2),
@@ -44,6 +46,8 @@ ARITIES = {
     b"FT.SUGGEST": (1, 3),
     b"SET": (2, 6),
     b"GET": (1, 1),
+    b"MGET": (1, 255),
+    **dict.fromkeys(BATCH_WRITES, (2, 254)),
     b"GETDEL": (1, 1),
     b"GETEX": (1, 3),
     b"DEL": (1, 255),
@@ -63,7 +67,17 @@ ARITIES = {
     b"SUBSCRIBE": (1, 255),
     b"UNSUBSCRIBE": (0, 255),
 }
-WRITES = {b"FT.ADD", b"FT.DEL", b"SET", b"GETDEL", b"GETEX", b"PERSIST", b"DEL", *EXPIRE_UNITS}
+WRITES = {
+    b"FT.ADD",
+    b"FT.DEL",
+    b"SET",
+    b"GETDEL",
+    b"GETEX",
+    b"PERSIST",
+    b"DEL",
+    *EXPIRE_UNITS,
+    *BATCH_WRITES,
+}
 
 
 READ_COMMANDS = {
@@ -74,6 +88,7 @@ READ_COMMANDS = {
     b"FT.SEARCH",
     b"FT.SUGGEST",
     b"GET",
+    b"MGET",
     b"INFO",
     b"PING",
     b"QUIT",
@@ -96,7 +111,7 @@ WRITER_COMMANDS = (
 )
 PERMITTED = {b"default": READ_COMMANDS, b"writer": WRITER_COMMANDS, b"admin": set(ARITIES)}
 
-KEY_COMMANDS = WRITES | {b"WATCH", b"GET", b"EXISTS", *TTL_READS}
+KEY_COMMANDS = WRITES | {b"WATCH", b"GET", b"MGET", b"EXISTS", *TTL_READS}
 
 
 def number(raw: bytes) -> int:
@@ -117,7 +132,14 @@ def validate(cmd: bytes, args: Request) -> None:
     if cmd == b"FT.ADD" and len(args) == 3:
         raise CommandError(ARITY)
     if cmd in KEY_COMMANDS:
-        keys = args if cmd in {b"DEL", b"EXISTS", b"WATCH"} else args[:1]
+        if cmd in BATCH_WRITES:
+            if len(args) % 2:
+                raise CommandError(ARITY)
+            keys = args[::2]
+        elif cmd in {b"DEL", b"EXISTS", b"WATCH", b"MGET"}:
+            keys = args
+        else:
+            keys = args[:1]
         if any(len(key) > 1024 for key in keys):
             raise CommandError("ERR key too long")
 
@@ -169,6 +191,25 @@ class Database:
         if not -(1 << 63) <= result < 1 << 63:
             raise CommandError("ERR invalid expire time")
         return result
+
+    def get_strings(self, keys: Request) -> bytes:
+        store = self.store
+        now = store.clock()
+        result: list[bytes | None] = []
+        remaining = MAX_FRAME
+        for key in keys:
+            value = store.get(key, now=now)
+            data = value.data if value is not None and not value.doc else None
+            if data is not None:
+                remaining -= len(data)
+                if remaining < 0:
+                    raise CommandError("ERR MGET reply exceeds payload limit")
+            result.append(data)
+        # Validate the entire response before changing recency or copying payloads.
+        for key, data in zip(keys, result, strict=True):
+            if data is not None:
+                store.get(key, touch=True, now=now)
+        return array(map(bulk, result))
 
     def set_string(self, args: Request) -> bytes:
         key, data = args[:2]
@@ -473,6 +514,12 @@ class Database:
                 return integer(int(s.delete(args[0], now=now)))
             case b"SET":
                 return self.set_string(args)
+            case b"MGET":
+                return self.get_strings(args)
+            case b"MSET" | b"MSETNX":
+                nx = cmd == b"MSETNX"
+                applied = s.put_strings(zip(args[::2], args[1::2], strict=True), nx=nx)
+                return integer(int(applied)) if nx else OK
             case b"FT.ADD":
                 until = 0
                 if len(args) == 4:

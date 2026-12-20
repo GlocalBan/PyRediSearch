@@ -81,6 +81,7 @@ def test_permissions_cover_every_command_and_fail_closed(tmp_path: Path) -> None
         b"FT.SEARCH",
         b"FT.SUGGEST",
         b"GET",
+        b"MGET",
         b"INFO",
         b"PING",
         b"PTTL",

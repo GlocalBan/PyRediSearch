@@ -297,6 +297,13 @@ async def test_redis_cli_tls_roles_and_vietnamese_search(
             assert await call("default", cmd, "k") == b"NOPERM command not allowed"
         assert await call("writer", "GETEX", "k", "EX", "60") == b"v"
         assert await call("writer", "GETDEL", "k") == b"v"
+        for cmd in ("MSET", "MSETNX"):
+            assert await call("default", cmd, "a", "1", "b", "2") == b"NOPERM command not allowed"
+        assert await call("writer", "MSETNX", "a", "1", "b", "2") == b"1"
+        assert await call("writer", "MSETNX", "a", "3", "c", "4") == b"0"
+        assert await call("default", "MGET", "b", "c", "a") == b"2\n\n1"
+        assert await call("writer", "MSET", "b", "5", "a", "6") == b"OK"
+        assert await call("default", "MGET", "a", "b") == b"6\n5"
         assert await call("writer", "FT.ADD", "doc", "Điện toán") == b"OK"
         assert await call("default", "FT.DEL", "doc") == b"NOPERM command not allowed"
         assert await call("default", "FT.SEARCH", "dien toan") == b"0"

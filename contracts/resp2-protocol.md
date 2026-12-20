@@ -27,6 +27,9 @@ Chấp nhận dòng CRLF rỗng giữa các frame để nhận ECHO cuối của
 | `PING [message]`, `ECHO value`, `QUIT` | `+PONG` hoặc bulk, bulk, `+OK` rồi đóng |
 | `SET key value [NX hoặc XX] [GET] [EX s, PX ms, EXAT s, PXAT ms hoặc KEEPTTL]` | `+OK` nếu ghi, null bulk nếu không đạt điều kiện. Với GET trả về giá trị chuỗi trước lệnh |
 | `GET key` | bulk, `$-1` khi vắng, `-WRONGTYPE` cho document |
+| `MGET key [key …]` | Mảng theo thứ tự yêu cầu. Trả null bulk tại vị trí khóa vắng hoặc tài liệu |
+| `MSET key value [key value …]` | Ghi nguyên tử cả lô, trả `+OK` |
+| `MSETNX key value [key value …]` | Trả 1 nếu tạo cả lô. Trả 0 khi có ít nhất một khóa còn sống |
 | `GETDEL key` | Trả chuỗi rồi xóa khóa trong cùng một lệnh |
 | `GETEX key [EX s, PX ms, EXAT s, PXAT ms hoặc PERSIST]` | Trả chuỗi và đặt hoặc bỏ hạn. Không có tùy chọn thì giữ nguyên hạn |
 | `DEL key [key …]`, `EXISTS key [key …]` | số nguyên. DEL chỉ đếm một lần mỗi key thực sự xóa |
@@ -45,6 +48,14 @@ Chấp nhận dòng CRLF rỗng giữa các frame để nhận ECHO cuối của
 Lỗi cú pháp hay arity dùng `-ERR`, vượt ngân sách dùng `-OOM`, lỗi journal dùng `-MISCONF`, ghi vào bản sao dùng `-READONLY`. Validation phải xong trước thay đổi có hiệu lực. Lệnh đọc hợp lệ có thể kích hoạt lazy expiry. Lỗi từng lệnh không làm hỏng khung TCP tiếp theo.
 
 Khi ghi AOF thất bại, máy chủ hủy các phản hồi chưa gửi của lô đang đợi ghi và trả một `-MISCONF` cho mỗi request hoàn chỉnh trong lô. Client vẫn đọc được phản hồi tại vị trí `EXEC`. Máy chủ hủy WATCH, giao dịch chờ và đăng ký kênh của phiên khi phát hiện lỗi. Trên cùng kết nối, vẫn có thể xác thực bằng `AUTH`. Sau đó chỉ còn `PING`, `ECHO`, `INFO` và `QUIT` hoạt động. Các lệnh dữ liệu tiếp tục nhận `-MISCONF` tới khi máy chủ khởi động lại. Dùng `INFO` để xem `aof_failed`. Các chỉ số bộ nhớ có thể bao gồm thay đổi chưa ghi bền.
+
+## Đọc và ghi nhiều khóa
+
+MGET đọc tối đa 255 khóa tại cùng một thời điểm. Mỗi lần xuất hiện của một khóa được tính riêng, kể cả khóa trùng. Giới hạn riêng của PyRediSearch là 2 MiB tổng dữ liệu chuỗi trong phản hồi, chưa tính khung RESP2. Nếu vượt, trả ERR trước khi sao chép dữ liệu hoặc đổi thứ tự LRU. Khi thành công, cập nhật LRU cho các chuỗi theo thứ tự đọc.
+
+MSET và MSETNX nhận tối đa 127 cặp và vẫn chịu giới hạn kích thước request. Với khóa lặp, dùng giá trị và vị trí của lần xuất hiện cuối. MSETNX xét các khóa ở trạng thái trước lệnh, kể cả tài liệu. Nếu điều kiện không đạt, giữ nguyên mọi khóa còn sống. MSET thay cả chuỗi và tài liệu, bỏ hạn cũ và dọn chỉ mục tương ứng.
+
+Nếu tổng chi phí của các giá trị cuối vượt maxmemory, lệnh ghi báo OOM trước khi thay khóa hoặc đuổi LRU. Khi ghi, thu hồi dung lượng của tất cả khóa đích trước, sau đó mới chọn nạn nhân LRU nếu cần. Mọi thay đổi của lô, kể cả khóa bị đuổi, cùng nằm trong một frame AOF và một offset nhân bản. Trong EXEC, dùng chung frame với các lệnh còn lại. Không ghi frame khi MSETNX trả 0.
 
 ## Ghi có điều kiện
 

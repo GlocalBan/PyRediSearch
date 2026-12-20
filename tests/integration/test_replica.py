@@ -49,6 +49,17 @@ async def test_snapshot_delta_expiry_and_reconnect(tmp_path: Path, dedicated: bo
             for cmd in ("GETDEL", "GETEX"):
                 with pytest.raises(ReadOnlyError):
                     await read(cmd, "keep")
+            for cmd in ("MSET", "MSETNX"):
+                with pytest.raises(ReadOnlyError):
+                    await read(cmd, "left", "1", "right", "2")
+            offset = repl.offset
+            assert await a.msetnx({"left": "1", "right": "2"})
+            assert not await a.msetnx({"left": "3", "untouched": "4"})
+            await eventually(lambda: repl.offset == offset + 1)
+            assert await b.mget("left", "right", "untouched", "d1") == [b"1", b"2", None, None]
+            assert await a.mset({"left": "5", "right": "6"})
+            await eventually(lambda: repl.offset == offset + 2)
+            assert await b.mget("right", "left") == [b"6", b"5"]
             await a.set("once", "v")
             assert await a.getdel("once") == b"v"
             assert await a.getex("keep", ex=60) == b"before"

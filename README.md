@@ -52,6 +52,19 @@ with Redis(host="127.0.0.1", port=6379, protocol=2) as client:
     print(client.execute_command("FT.SEARCH", "python", "WITHSCORES"))
 ```
 
+## Đọc và ghi nhiều khóa
+
+Trên cơ sở dữ liệu trống, lệnh thứ nhất tạo cả hai khóa. Lệnh thứ hai trả 0 vì `room:1` đã tồn tại, nên `room:3` vẫn trống. MGET trả giá trị đúng thứ tự yêu cầu. MSET cuối cùng thay cả hai giá trị trong một lần ghi.
+
+```bash
+redis-cli -2 MSETNX room:1 free room:2 free
+redis-cli -2 MSETNX room:1 held room:3 held
+redis-cli -2 MGET room:2 room:1 room:3
+redis-cli -2 MSET room:1 held room:2 held
+```
+
+Xem [giới hạn số khóa, kích thước và quy tắc LRU](contracts/resp2-protocol.md#đọc-và-ghi-nhiều-khóa).
+
 ## Ghi có điều kiện và quản lý hạn dùng
 
 Ví dụ giữ dữ liệu đệm trong 60 giây. Lệnh thứ hai chỉ thay giá trị khi khóa còn sống, trả về chuỗi cũ và giữ hạn ban đầu. Lệnh thứ ba chỉ kéo dài hạn. Xem [cú pháp và điều kiện](contracts/resp2-protocol.md#ghi-có-điều-kiện).
