@@ -52,7 +52,7 @@ async def read_manifest(reader: asyncio.StreamReader) -> tuple[bool, bytes, int,
 
 
 async def read_record(
-    reader: asyncio.StreamReader, *, snapshot: bool = False
+    reader: asyncio.StreamReader, *, snapshot_budget: int | None = None
 ) -> tuple[int, Effects | None]:
     async with asyncio.timeout(6):
         (seq,) = OFFSET.unpack(await reader.readexactly(OFFSET.size))
@@ -60,8 +60,11 @@ async def read_record(
         if raw == END:
             return seq, None
         length, crc = unpack_header(raw)
-        if snapshot and length > OP.size + 1024 + MAX_BULK:
-            raise ValueError("oversized snapshot record")
+        if snapshot_budget is not None:
+            if length > OP.size + 1024 + MAX_BULK:
+                raise ValueError("oversized snapshot record")
+            if length < OP.size or HEADER.size + length > snapshot_budget:
+                raise ValueError("invalid snapshot record size")
         data = await reader.readexactly(length)
     return seq, decode(data, crc)
 
@@ -70,20 +73,23 @@ async def read_snapshot(
     reader: asyncio.StreamReader, target: int, count: int, budget: int
 ) -> AsyncIterator[Effects]:
     """A full image has exactly one live value per key, even if its TTL has since elapsed."""
+    # Reserve the smallest possible frame for every remaining record.
+    minimum = HEADER.size + OP.size
+    budget -= count * minimum
+    if budget < 0:
+        raise ValueError("snapshot exceeds maxmemory")
     seen: set[bytes] = set()
     for number in range(1, count + 1):
-        seq, effects = await read_record(reader, snapshot=True)
+        seq, effects = await read_record(reader, snapshot_budget=minimum + budget)
         if seq != number or not effects or len(effects) != 1:
             raise ValueError("invalid snapshot record")
         key, value = effects[0]
         if value is None or key in seen:
             raise ValueError("invalid snapshot key")
-        budget -= HEADER.size + OP.size + len(key) + len(value.data)
-        if budget < 0:
-            raise ValueError("snapshot exceeds maxmemory")
+        budget -= len(key) + len(value.data)
         seen.add(key)
         yield effects
         if number % 128 == 0:
             await asyncio.sleep(0)
-    if await read_record(reader, snapshot=True) != (target, None):
+    if await read_record(reader, snapshot_budget=0) != (target, None):
         raise ValueError("invalid snapshot marker")

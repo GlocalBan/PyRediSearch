@@ -4,7 +4,7 @@ import pytest
 
 from pyredisearch.persistence.codec import HEADER, MASK, OP, encode
 from pyredisearch.protocol.resp import MAX_BULK
-from pyredisearch.protocol.sync import END, OFFSET, manifest
+from pyredisearch.protocol.sync import END, OFFSET, manifest, read_snapshot
 from pyredisearch.server import replication
 from pyredisearch.server.commands import Database
 from pyredisearch.storage.store import Store, Value
@@ -201,3 +201,47 @@ async def test_check_combined_delta_cost_after_all_removals_and_expiry() -> None
     assert link.online and link.offset == 1 and link.partials == 1
     assert dict(db.store.items()) == {b"z": body}
     assert db.store.used == 128 + 1 + 3 + 96 + 3 * 16
+
+
+@pytest.mark.parametrize("stage", ["manifest", "first", "second", "marker"])
+async def test_impossible_snapshot_rejected_before_reading_payload(stage: str) -> None:
+    # Supply just enough wire data to prove the image cannot fit or end here.
+    minimum = OP.size + HEADER.size
+    count, budget = 2, minimum * 2
+    header = ONE[: OFFSET.size + HEADER.size]
+    prefix = b""
+    if stage == "manifest":
+        budget -= 1
+    elif stage == "first":
+        prefix = header
+    elif stage == "second":
+        prefix = ONE + OFFSET.pack(2) + HEADER.pack(256, 256 ^ MASK, 0)
+        budget = 132
+    else:
+        count = 0
+        prefix = header
+    db = Database(Store(budget))
+    original = db.store
+    with pytest.raises(ValueError, match="snapshot"):
+        await db.replication._receive(stream(manifest(False, HISTORY, 1, count) + prefix))
+    assert db.store is original and not db.replication.online and not db.replication.history
+
+
+def test_delta_evaluates_live_and_incoming_expiry_at_one_instant() -> None:
+    ticks = iter(range(100, 110))
+    store = Store(260, clock=lambda: next(ticks))
+    store.put(b"a", Value(b"x", until=101), replay=True)
+    store.apply(((b"b", Value(b"y", until=101)),), check_budget=True)
+    assert store.used == 260 and store.timed == 2
+    store.expire_due()
+    assert not store.nodes and store.expired == 2
+
+
+async def test_exact_snapshot_budget_accepts_empty_key_and_value() -> None:
+    empty = ((b"", Value(b"")),)
+    wire = ONE + OFFSET.pack(2) + encode(empty) + MARK
+    budget = len(wire) - len(MARK) - 2 * OFFSET.size
+    assert [record async for record in read_snapshot(stream(wire), 2, 2, budget)] == [
+        ((b"a", Value(b"one")),),
+        empty,
+    ]

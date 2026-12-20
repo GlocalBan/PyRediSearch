@@ -100,8 +100,8 @@ class Store:
         self.timers = [(n.value.until, n.key) for n in candidates if n.value.until]
         heapq.heapify(self.timers)
 
-    def expire_due(self, limit: int | None = None) -> None:
-        now = self.clock()
+    def expire_due(self, limit: int | None = None, *, now: int | None = None) -> None:
+        now = self.clock() if now is None else now
         steps = 0
         while self.timers and self.timers[0][0] <= now and (limit is None or steps < limit):
             deadline, key = heapq.heappop(self.timers)
@@ -183,10 +183,10 @@ class Store:
         docs = {
             key: analyze(value.data) for key, value in effects if value is not None and value.doc
         }
-        if check_budget and self.timers:
-            self.expire_due()
         now = self.clock()
         if check_budget:
+            if self.timers:
+                self.expire_due(now=now)
             # A delta contains one final effect per key. A late deletion can fund an
             # earlier insertion, so check the net cost before mutating any live key.
             projected = self.used
