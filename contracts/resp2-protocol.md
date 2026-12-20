@@ -19,6 +19,12 @@ $3\r\na\r\n\r\n
 
 Chấp nhận dòng CRLF rỗng giữa các frame để nhận ECHO cuối của `redis-cli --pipe`. Duy trì bytearray, vị trí đọc, số đối số còn thiếu và độ dài bulk đang đợi. Không tiêu thụ bulk thiếu byte. Mỗi đối số đã đủ byte được sao chép một lần. Trước khi chờ đọc tiếp, bộ đệm bỏ phần đã phân tích nhưng vẫn tính các byte đó vào giới hạn frame. Nếu còn thiếu đối số thì thời hạn nhận lệnh vẫn áp dụng ngay cả khi bộ đệm đã rỗng. Pipeline giữ thứ tự kể cả khi lỗi cú pháp lệnh. Frame hỏng trả `-ERR Protocol error` rồi ngắt sau các câu trả lời hợp lệ trước đó. EOF giữa frame bỏ phần thiếu. Hạn chế lượng xử lý mỗi lượt, chờ `drain` và chủ động nhường event loop.
 
+## Trả dữ liệu lớn
+
+Với phản hồi chuỗi lớn, MGET và EXEC, máy chủ có thể giữ tham chiếu tới dữ liệu bất biến thay vì ghép toàn bộ phản hồi. Việc thực thi và chốt kết quả vẫn diễn ra trong cùng lượt, kể cả khi một lệnh sau trong EXEC sửa hoặc xóa khóa đã đọc. Khi cần xác nhận AOF, máy chủ chờ thành công trước khi gửi byte đầu tiên. Nếu thất bại, mọi phần của kết quả tạm đều bị loại.
+
+Máy chủ gửi phản hồi đã tách theo khối tối đa 64 KiB, kiểm tra áp lực ghi sau từng khối và nhường event loop sau mỗi 16 khối. Hạn 10 giây áp dụng cho toàn bộ phần gửi này. Khi hết hạn, máy chủ đóng kết nối. Client phải đọc đủ khung RESP2 mới được coi là đã nhận kết quả. Không suy ra lệnh ghi chưa thực hiện khi kết nối bị cắt.
+
 ## Lệnh
 
 | Cú pháp | Phản hồi |

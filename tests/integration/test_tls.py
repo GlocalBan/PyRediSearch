@@ -311,3 +311,23 @@ async def test_redis_cli_tls_roles_and_vietnamese_search(
         assert await call("default", "FT.SUGGEST", "di", "NOACCENTS", "1") == "điện".encode()
     finally:
         await server.close()
+
+
+async def test_large_nested_binary_reply_over_tls(material: tuple[Path, Path, Path]) -> None:
+    cert, key, _ = material
+    server = Server(Database())
+    port = await server.start(tls=server_tls(cert, key))
+    body = bytes(range(256)) * 4096
+    try:
+        async with Redis(
+            host="127.0.0.1", port=port, protocol=2, ssl=True, ssl_ca_certs=str(cert)
+        ) as client:
+            assert await client.set("k", body)
+            async with client.pipeline() as pipe:
+                pipe.mget("k", "missing", "k")
+                pipe.getdel("k")
+                pipe.get("k")
+                assert await pipe.execute() == [[body, None, body], body, None]
+            assert await client.get("k") is None
+    finally:
+        await server.close()

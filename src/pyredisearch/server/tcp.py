@@ -6,7 +6,7 @@ from functools import partial
 from time import monotonic
 
 from pyredisearch.access import NOAUTH, WRONGPASS
-from pyredisearch.protocol.resp import OK, Parser, ProtocolError, error
+from pyredisearch.protocol.resp import OK, Parser, ProtocolError, chunks, error
 from pyredisearch.server.commands import Database
 from pyredisearch.server.sessions import Session
 
@@ -18,6 +18,16 @@ MAX_REPLY = 256 * 1024
 MISCONF = error("MISCONF journal failed, restart required")
 PUBSUB = (b"PUBLISH", b"SUBSCRIBE", b"UNSUBSCRIBE")
 DIAGNOSTICS = (b"AUTH", b"PING", b"ECHO", b"QUIT", b"INFO")
+
+
+async def write_parts(writer: asyncio.StreamWriter, parts: tuple[bytes, ...]) -> None:
+    # One deadline covers the entire reply, even for a trickle reader.
+    async with asyncio.timeout(10):
+        for index, block in enumerate(chunks(parts), 1):
+            writer.write(block)
+            await writer.drain()
+            if index % 16 == 0:
+                await asyncio.sleep(0)
 
 
 class Server:
@@ -158,6 +168,7 @@ class Server:
                 while not client.closing:
                     deadline = monotonic() + BATCH_SECONDS
                     out = bytearray()
+                    parts: tuple[bytes, ...] | None = None
                     incomplete = False
                     needs_barrier = False
                     bad_frame = False
@@ -195,6 +206,7 @@ class Server:
                                 command = request[0].upper()
                                 diagnostic = command in DIAGNOSTICS
                                 pubsub = command in PUBSUB
+                                del command
                                 if pubsub:
                                     # Delivery cannot be undone. Resolve prior writes before
                                     # publishing or making a subscription visible to peers.
@@ -208,7 +220,12 @@ class Server:
                                         continue
                                 elif not diagnostic:
                                     needs_barrier = not pubsub
-                            out.extend(self.db.execute(client, request))
+                            reply = self.db.reply(client, request)
+                            if isinstance(reply, bytes):
+                                out.extend(reply)
+                            else:
+                                parts = reply
+                            del reply
                             if self.db.store.changes:
                                 changes = self.db.store.take_changes()
                                 frame = log.submit(changes) if log else b""
@@ -217,7 +234,7 @@ class Server:
                                 )
                                 del changes, frame
                             # Enqueue the subscription ACK before yielding to other senders.
-                            if pubsub:
+                            if pubsub or parts is not None:
                                 break
                             # A wide search can cost more than an entire batch of cheap commands.
                             if client.closing or len(out) >= MAX_REPLY or monotonic() >= deadline:
@@ -226,6 +243,7 @@ class Server:
                         bad_frame = True
                     if log and needs_barrier and not await log.barrier():
                         # Discard tentative replies without losing pipeline alignment at EXEC.
+                        parts = None
                         out = bytearray(MISCONF * requests)
                         self.db.sessions.disconnect(client)
                     if bad_frame:
@@ -238,6 +256,9 @@ class Server:
                                 await writer.drain()
                         else:
                             await writer.drain()
+                    if parts is not None:
+                        await write_parts(writer, parts)
+                        del parts
                     del out
                     if incomplete:
                         break

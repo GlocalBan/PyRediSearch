@@ -186,3 +186,14 @@ Chạy `uv run python -m benchmarks.expiry_replay`. Mỗi lượt giải mã 256
 | AOF | 1.279,286 | 5,762 |
 
 Mốc trước là `6606c9a`. Chỉ tận dụng chỉ mục khi cả hai giá trị đều là tài liệu còn hạn với nội dung trùng từng byte. Kết quả đo riêng chi phí CPU trong bộ nhớ, không bao gồm TCP, đọc đĩa hay fsync. Dung lượng trên đường truyền và trong AOF vẫn như cũ.
+
+## Bộ nhớ khi trả kết quả giao dịch lớn
+
+Chạy `uv run python -m benchmarks.replies`. Client gửi một EXEC gồm 16 MGET, mỗi MGET đọc hai lần cùng một chuỗi nhị phân 1 MiB. Client kiểm tra header, từng khối dữ liệu, CRLF, thứ tự mảng lồng nhau và phản hồi QUIT cuối pipeline. Máy chủ và client đều chạy trong một tiến trình Python 3.13.5 qua TCP loopback.
+
+| Phép đo trên 3 lượt, 32 MiB dữ liệu mỗi lượt | Đỉnh cấp phát thêm trung vị |
+|---|---:|
+| Ghép toàn bộ phản hồi ở `0159ce3` | 100.674.466 byte |
+| Gửi từng khối tối đa 64 KiB | 574.161 byte |
+
+`tracemalloc` bắt đầu sau khi đã tạo giá trị và kết nối. Phép đo gồm bộ đệm Python của cả hai phía. Kết quả không đo RSS hay bộ đệm của kernel. Lợi ích lớn nhất ở đây đến từ việc tái sử dụng cùng một giá trị bất biến cho nhiều vị trí trong phản hồi. Với các khóa khác nhau bị thay thế trong lúc gửi, dữ liệu cũ vẫn phải tồn tại đến khi không còn tham chiếu.

@@ -494,3 +494,38 @@ async def test_subscription_becomes_visible_only_when_ack_can_be_sent(
         release.set()
         listener.close()
         await server.close()
+
+
+@pytest.mark.parametrize("transaction", [False, True])
+async def test_failed_write_discards_all_large_reply_segments(
+    transaction: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = Journal(tmp_path / "log", "always")
+    server = Server(Database(journal=log))
+    port = await server.start()
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    try:
+        async with asyncio.timeout(4):
+            writer.write(encode((b"SET", b"k", b"before" * 100000)))
+            assert await reader.readline() == OK
+
+            def fail(frames: Iterable[bytes], durable: bool) -> None:
+                raise OSError("simulated journal failure")
+
+            monkeypatch.setattr(log.disk, "append", fail)
+            if transaction:
+                writer.write(encode((b"MULTI",)) + encode((b"GETDEL", b"k")))
+                assert await reader.readline() == OK
+                assert await reader.readline() == b"+QUEUED\r\n"
+            writer.write(
+                encode((b"EXEC",) if transaction else (b"GETDEL", b"k"))
+                + encode((b"PING",))
+                + encode((b"QUIT",))
+            )
+            assert (
+                await reader.read() == b"-MISCONF journal failed, restart required\r\n" + PONG + OK
+            )
+    finally:
+        writer.close()
+        await writer.wait_closed()
+        await server.close()

@@ -122,3 +122,66 @@ async def test_fragment_deadline_does_not_slide_or_leak_to_next_request(
         writer.close()
         await writer.wait_closed()
         await server.close()
+
+
+async def test_large_transaction_streams_original_values_in_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pyredisearch.protocol.resp import NIL, OK, array, bulk
+    from pyredisearch.storage.store import Value
+
+    server = Server(Database())
+    body = bytes(range(256)) * 1024
+    server.db.store.put(b"k", Value(body), replay=True)
+    port = await server.start()
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    writes: list[int] = []
+    original = asyncio.StreamWriter.write
+
+    def observe(stream: asyncio.StreamWriter, chunk: bytes | bytearray | memoryview) -> None:
+        if stream is not writer:
+            writes.append(len(chunk))
+        original(stream, chunk)
+
+    monkeypatch.setattr(asyncio.StreamWriter, "write", observe)
+    try:
+        requests = [
+            (b"MGET", b"k", b"absent", b"k"),
+            (b"GET", b"k"),
+            (b"GETEX", b"k", b"EX", b"60"),
+            (b"SET", b"k", b"after", b"GET"),
+            (b"GETDEL", b"k"),
+            (b"GET", b"k"),
+            (b"FT.DEL", b"bad"),
+        ]
+        server.db.store.put(b"bad", Value(b"string"), replay=True)
+        writer.write(
+            encode((b"PING",))
+            + encode((b"MULTI",))
+            + b"".join(map(encode, requests))
+            + encode((b"EXEC",))
+            + encode((b"PING",))
+            + encode((b"QUIT",))
+        )
+        big = bulk(body)
+        reply = array(
+            [
+                array([big, NIL, big]),
+                big,
+                big,
+                big,
+                bulk(b"after"),
+                NIL,
+                b"-WRONGTYPE operation against a key holding the wrong kind of value\r\n",
+            ]
+        )
+        async with asyncio.timeout(4):
+            assert await reader.read() == (
+                b"+PONG\r\n" + OK + b"+QUEUED\r\n" * len(requests) + reply + b"+PONG\r\n" + OK
+            )
+        assert max(writes) <= 65536
+        assert server.db.store.get(b"k") is None
+    finally:
+        writer.close()
+        await writer.wait_closed()
+        await server.close()

@@ -11,11 +11,15 @@ from pyredisearch.protocol.resp import (
     NULL_ARRAY,
     OK,
     PONG,
+    Reply,
     Request,
     array,
     bulk,
+    bulk_array,
+    bulk_reply,
     error,
     integer,
+    transaction_reply,
 )
 from pyredisearch.search.index import SearchLimit, SearchWork
 from pyredisearch.search.query import SearchError
@@ -192,7 +196,7 @@ class Database:
             raise CommandError("ERR invalid expire time")
         return result
 
-    def get_strings(self, keys: Request) -> bytes:
+    def get_strings(self, keys: Request) -> Reply:
         store = self.store
         now = store.clock()
         result: list[bytes | None] = []
@@ -209,9 +213,9 @@ class Database:
         for key, data in zip(keys, result, strict=True):
             if data is not None:
                 store.get(key, touch=True, now=now)
-        return array(map(bulk, result))
+        return bulk_array(result, MAX_FRAME - remaining)
 
-    def set_string(self, args: Request) -> bytes:
+    def set_string(self, args: Request) -> Reply:
         key, data = args[:2]
         if len(args) == 2:
             self.store.put(key, Value(data))
@@ -241,14 +245,14 @@ class Database:
         if get and old and old.doc:
             raise CommandError(WRONG_TYPE)
         if (condition == b"NX" and old) or (condition == b"XX" and not old):
-            return bulk(old.data) if get and old else NIL
+            return bulk_reply(old.data) if get and old else NIL
         if keep and old:
             until = old.until
         if until and until <= now:
             self.store.delete(key, now=now)
         else:
             self.store.put(key, Value(data, until=until))
-        return bulk(old.data if old else None) if get else OK
+        return bulk_reply(old.data if old else None) if get else OK
 
     def expire(self, cmd: bytes, args: Request) -> bytes:
         key = args[0]
@@ -330,6 +334,11 @@ class Database:
         return OK
 
     def execute(self, client: Session, request: Request) -> bytes:
+        """Return contiguous RESP bytes for in-process callers."""
+        result = self.reply(client, request)
+        return result if isinstance(result, bytes) else b"".join(result)
+
+    def reply(self, client: Session, request: Request) -> Reply:
         start = time.perf_counter_ns()
         self.commands += 1
         cmd, args = request[0].upper(), request[1:]
@@ -378,7 +387,7 @@ class Database:
         finally:
             self.metrics.latencies.append(time.perf_counter_ns() - start)
 
-    def transaction(self, client: Session, cmd: bytes) -> bytes:
+    def transaction(self, client: Session, cmd: bytes) -> Reply:
         queued = client.queued
         if queued is None:
             raise CommandError("ERR EXEC or DISCARD without MULTI")
@@ -403,7 +412,7 @@ class Database:
                     output.append(self.run(client, action, args, work))
                 except (CommandError, SearchError) as exc:
                     output.append(error(str(exc)))
-            return array(output)
+            return transaction_reply(output)
         finally:
             self.store.clock = clock
             self.sessions.reset(client)
@@ -442,7 +451,7 @@ class Database:
 
     def run(
         self, client: Session, cmd: bytes, args: Request, work: SearchWork | None = None
-    ) -> bytes:
+    ) -> Reply:
         s = self.store
         now: int | None
         match cmd:
@@ -476,7 +485,7 @@ class Database:
             case b"PING" if client.channels:
                 return array((bulk(b"pong"), bulk(args[0] if args else b"")))
             case b"PING" | b"ECHO":
-                return bulk(args[0]) if args else PONG
+                return bulk_reply(args[0]) if args else PONG
             case b"QUIT":
                 client.closing = True
                 return OK
@@ -548,7 +557,7 @@ class Database:
                     s.delete(key, now=now)
                 elif len(args) > 1:
                     s.expire(key, deadline, now=now)
-                return bulk(value.data)
+                return bulk_reply(value.data)
             case b"DEL":
                 now = s.clock()
                 return integer(sum(s.delete(key, now=now) for key in args))

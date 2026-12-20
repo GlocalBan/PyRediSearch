@@ -1,8 +1,10 @@
 """Incremental bounded RESP2 request parser and reply encoders."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 
 type Request = tuple[bytes, ...]
+type Reply = bytes | tuple[bytes, ...]
+WRITE_CHUNK = 64 << 10
 MAX_BULK = 1 << 20
 MAX_FRAME = 2 << 20
 MAX_ARGS = 256
@@ -29,6 +31,54 @@ def bulk(value: bytes | None) -> bytes:
 def array(encoded: Iterable[bytes]) -> bytes:
     items = list(encoded)
     return b"*%d\r\n" % len(items) + b"".join(items)
+
+
+def bulk_reply(value: bytes | None) -> Reply:
+    if value is None or len(value) < WRITE_CHUNK:
+        return bulk(value)
+    return b"$%d\r\n" % len(value), value, b"\r\n"
+
+
+def bulk_array(values: list[bytes | None], payload_size: int) -> Reply:
+    if payload_size < WRITE_CHUNK:
+        return array(map(bulk, values))
+    parts = [b"*%d\r\n" % len(values)]
+    for data in values:
+        if data is None:
+            parts.append(NIL)
+        else:
+            parts.extend((b"$%d\r\n" % len(data), data, b"\r\n"))
+    return tuple(parts)
+
+
+def transaction_reply(items: list[Reply]) -> Reply:
+    parts = [b"*%d\r\n" % len(items)]
+    size = 0
+    for item in items:
+        if isinstance(item, bytes):
+            size += len(item)
+            parts.append(item)
+        else:
+            size = WRITE_CHUNK
+            parts.extend(item)
+    return tuple(parts) if size >= WRITE_CHUNK else b"".join(parts)
+
+
+def chunks(parts: tuple[bytes, ...]) -> Iterator[bytes | memoryview]:
+    """Coalesce small headers and slice immutable payloads without copying them."""
+    small = bytearray()
+    for part in parts:
+        if small and len(small) + len(part) > WRITE_CHUNK:
+            yield bytes(small)
+            small.clear()
+        if len(part) < WRITE_CHUNK:
+            small.extend(part)
+        else:
+            view = memoryview(part)
+            for start in range(0, len(part), WRITE_CHUNK):
+                yield view[start : start + WRITE_CHUNK]
+    if small:
+        yield bytes(small)
 
 
 def encode(request: Request) -> bytes:

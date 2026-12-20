@@ -106,3 +106,27 @@ def test_compacting_mid_frame_preserves_exact_limit() -> None:
             parser.feed(b"y" * length + b"\r\n")
             assert parser.pop() == (first, b"y" * length)
             assert not parser.compact()
+
+
+@pytest.mark.parametrize("width", [0, 1, 65535, 65536, 65537, 262144])
+def test_segmented_bulk_arrays_match_contiguous_encoding(width: int) -> None:
+    from pyredisearch.protocol import resp
+
+    body = b"x" * width
+    values = [None, body, b"", body]
+    result = resp.transaction_reply(
+        [
+            resp.bulk_reply(body),
+            resp.bulk_array(values, width * 2),
+            resp.OK,
+        ]
+    )
+    expected = resp.array([resp.bulk(body), resp.array(map(resp.bulk, values)), resp.OK])
+    if isinstance(result, bytes):
+        assert result == expected
+    else:
+        blocks = list(resp.chunks(result))
+        assert max(map(len, blocks)) <= resp.WRITE_CHUNK
+        assert b"".join(blocks) == expected
+        if width >= resp.WRITE_CHUNK:
+            assert any(isinstance(block, memoryview) and block.obj is body for block in blocks)
