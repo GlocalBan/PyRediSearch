@@ -249,5 +249,7 @@ class Disk:
         return end
 
     def close(self) -> None:
+        if self.lock.closed:
+            return
         with self.lock, self.file:
             self.tmp.unlink(missing_ok=True)

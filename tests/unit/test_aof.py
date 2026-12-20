@@ -873,3 +873,52 @@ async def test_cancellation_waits_for_disk_ownership(
     disk.open(recovered)
     disk.close()
     assert recovered.get(b"k") == (Value(b"v") if phase == "close" else None)
+
+
+def test_repeated_close_leaves_successor_snapshot_alone(tmp_path: Path) -> None:
+    old = Disk(tmp_path / "db")
+    old.open(Store())
+    old.close()
+    current = Disk(old.path)
+    current.open(Store())
+    try:
+        write_snapshot(current.tmp, ())
+        old.close()
+        assert current.tmp.read_bytes() == MAGIC
+    finally:
+        current.close()
+
+
+async def test_concurrent_close_shares_drain_and_final_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = Journal(tmp_path / "db", "everysec")
+    await log.start(Store())
+    log.last_sync = float("inf")
+    log.submit(((b"k", Value(b"v")),))
+    assert await log.barrier() and log.dirty
+    loop = asyncio.get_running_loop()
+    syncing = asyncio.Event()
+    release = threading.Event()
+    append = log.disk.append
+
+    def pause(frames: Iterable[bytes], durable: bool) -> None:
+        loop.call_soon_threadsafe(syncing.set)
+        assert release.wait(5)
+        append(frames, durable)
+
+    monkeypatch.setattr(log.disk, "append", pause)
+    first = asyncio.create_task(log.close())
+    try:
+        await asyncio.wait_for(syncing.wait(), 3)
+        second = asyncio.create_task(log.close())
+        await asyncio.sleep(0)
+        first.cancel()
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    await second
+    await log.close()
+    assert log.syncs == 1 and not log.dirty and not log.failed
+    assert log.disk.lock.closed and log.disk.file.closed

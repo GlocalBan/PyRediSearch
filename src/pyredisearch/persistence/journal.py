@@ -56,6 +56,7 @@ class Journal:
         self.queue: asyncio.Queue[bytes] = asyncio.Queue(4096)
         self.io = asyncio.Lock()
         self.worker: asyncio.Task[None] | None = None
+        self._closing: asyncio.Task[None] | None = None
         self.rewrite: asyncio.Task[None] | None = None
         self.delta: RewriteDelta | None = None
         self.tail: Ticket | None = None
@@ -209,8 +210,10 @@ class Journal:
             del batch
 
     async def close(self) -> None:
-        self.queue.shutdown()
-        await _finish_io(asyncio.create_task(self._drain_and_close()))
+        if self._closing is None:
+            self.queue.shutdown()
+            self._closing = asyncio.create_task(self._drain_and_close())
+        await _finish_io(self._closing)
 
     async def _drain_and_close(self) -> None:
         try:
