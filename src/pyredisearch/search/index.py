@@ -302,7 +302,7 @@ class Index:
             # shorter documents rank first, with the same binary tie-break.
             if df >= 128 and next(reversed(matches.values())) == 1 and sum(matches.values()) == df:
                 sizes = (
-                    ((size, key) for key, size in lengths.items())
+                    zip(lengths.values(), lengths, strict=True)
                     if df == n
                     else ((lengths[key], key) for key in matches)
                 )
@@ -348,7 +348,7 @@ class Index:
         sparse = min(total, entries) <= MAX_SCORES and entries * 3 <= pairs
         work.charge(entries if sparse else pairs)
         if total == n and entries == pairs and all(sum(p.values()) == n for p, _ in weights):
-            page = heapq.nsmallest(limit, ((size, key) for key, size in lengths.items()))
+            page = heapq.nsmallest(limit, zip(lengths.values(), lengths, strict=True))
             hits = []
             for size, key in page[offset:]:
                 k = 0.3 + scale * size

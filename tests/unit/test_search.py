@@ -460,3 +460,20 @@ def test_compressed_path_still_charges_each_matched_character() -> None:
     assert trie.variants("dienx", 4) == ([], 0)
     with pytest.raises(SearchError, match="too broad"):
         trie.variants("dient", 4)
+
+
+def test_common_terms_keep_id_and_length_together_after_reinsertion() -> None:
+    store = Store()
+    for i in range(256):
+        store.put(bytes([i]), doc("mây trời" + " xanh" * (i % 7)))
+    for i in reversed(range(0, 256, 3)):
+        key = bytes([i])
+        assert store.delete(key)
+        store.put(key, doc("mây trời" + " sáng" * (i % 5)))
+    idx = store.index
+    expected = sorted((terms.total(), key) for key, terms in idx.docs.items())
+    for query in ("mây", "mây AND trời"):
+        for offset, count in ((0, 1), (12, 10), (170, 100)):
+            total, hits = idx.search(query.encode(), offset, count)
+            assert total == 256
+            assert [key for key, _ in hits] == [key for _, key in expected[offset : offset + count]]
