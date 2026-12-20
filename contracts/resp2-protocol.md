@@ -112,7 +112,7 @@ Tương thích trong tập lệnh trên với `redis-cli -2` và `redis.Redis(pr
 
 - `CONFIG GET appendonly` và `CONFIG GET save` phục vụ redis-benchmark, chỉ đọc. Các trường khác trả mảng rỗng. Không có CONFIG SET.
 - [REPLICAOF và PY.SYNC](replication.md) dùng cho node đọc thử nghiệm. Lệnh chuyển vai trò chỉ chấp nhận loopback trên node rỗng và tắt AOF.
-- MULTI cho tối đa 16 lệnh, tổng 2 MiB tên lệnh và payload. Một GET trả tối đa 1 MiB cộng framing. WATCH tối đa 256 key và Pub/Sub tối đa 256 kênh mỗi phiên. PUBLISH không vào AOF. Người nhận quá chậm có thể bị ngắt kết nối.
+- MULTI cho tối đa 16 lệnh, tổng 2 MiB tên lệnh và payload. Một GET trả tối đa 1 MiB cộng framing. WATCH tối đa 256 key và Pub/Sub tối đa 256 kênh mỗi phiên. PUBLISH không vào AOF. Người nhận quá chậm có thể bị ngắt kết nối. Khi dừng máy chủ, các kết nối có tối đa 2 giây để gửi hết dữ liệu còn trong bộ đệm trước khi máy chủ buộc đóng socket. Thời hạn này không áp dụng cho việc ghi và đồng bộ AOF. Phản hồi chưa đến client có thể bị mất dù lệnh đã được ghi.
 
 Trong `INFO`, `aof_queued_frames` đếm các frame còn nằm trong hàng đợi. Khi worker lấy một lô ra, số này giảm ngay. `aof_pending_bytes` vẫn tính cả lô đang chờ I/O. Cả hai bằng 0 khi tắt AOF. Hàng đợi rỗng không xác nhận dữ liệu đã qua fsync.
 

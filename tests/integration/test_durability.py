@@ -1,6 +1,7 @@
 """Failure injection at the real TCP acknowledgment boundary."""
 
 import asyncio
+import socket
 import threading
 from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path
@@ -571,4 +572,44 @@ async def test_changed_journal_cannot_ack_a_new_batch(
             ping: Callable[..., Awaitable[bool]] = client.execute_command
             assert await ping("PING")
     finally:
+        await server.close()
+
+
+@pytest.mark.parametrize("peer_eof", [False, True])
+async def test_blocked_subscriber_cannot_hold_journal_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, peer_eof: bool
+) -> None:
+    from pyredisearch.server import tcp
+
+    monkeypatch.setattr(tcp, "CLOSE_TIMEOUT", 0.05)
+    path = tmp_path / "db"
+    log = Journal(path, "everysec")
+    server = Server(Database(journal=log))
+    port = await server.start()
+    sock = socket.socket()
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+    sock.setblocking(False)
+    await asyncio.get_running_loop().sock_connect(sock, ("127.0.0.1", port))
+    reader, writer = await asyncio.open_connection(sock=sock, limit=1024)
+    try:
+        writer.write(encode((b"SET", b"k", b"ack")) + encode((b"SUBSCRIBE", b"a")))
+        assert await reader.readline() == OK
+        await reader.readuntil(b":1\r\n")
+        peer = next(iter(server.clients.values()))
+        peer.get_extra_info("socket").setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+        server.db.sessions.publish(b"a", b"x" * (1 << 20))
+        assert peer.transport.get_write_buffer_size() > 0
+        if peer_eof:
+            handler = next(iter(server.clients))
+            writer.write_eof()
+            await asyncio.wait_for(handler, 2)
+            assert peer.transport.get_write_buffer_size() == 0
+        await asyncio.wait_for(server.close(), 2)
+        assert not server.clients and log.disk.lock.closed
+        recovered, disk = Store(), Disk(path)
+        disk.open(recovered)
+        disk.close()
+        assert recovered.get(b"k") == Value(b"ack")
+    finally:
+        writer.transport.abort()
         await server.close()

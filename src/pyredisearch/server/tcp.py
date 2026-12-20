@@ -1,7 +1,6 @@
 import asyncio
 import logging
 import ssl
-from contextlib import suppress
 from functools import partial
 from time import monotonic
 
@@ -12,6 +11,7 @@ from pyredisearch.server.sessions import Session
 
 MAX_CLIENTS = 512
 FRAME_TIMEOUT = 10.0
+CLOSE_TIMEOUT = 2.0
 BATCH = 32
 BATCH_SECONDS = 0.002
 MAX_REPLY = 256 * 1024
@@ -121,10 +121,18 @@ class Server:
             listener.close()
         for writer in self.clients.values():
             writer.close()
-        if self.clients:
-            await asyncio.gather(*tuple(self.clients), return_exceptions=True)
-        for listener in listeners:
-            await listener.wait_closed()
+        # A peer that stopped reading can keep close() waiting for TCP forever.
+        # Bound the socket flush without cancelling handlers waiting on the AOF.
+        loop = asyncio.get_running_loop()
+        aborts = [loop.call_later(CLOSE_TIMEOUT, s.abort_clients) for s in listeners]
+        try:
+            if self.clients:
+                await asyncio.gather(*tuple(self.clients), return_exceptions=True)
+            for listener in listeners:
+                await listener.wait_closed()
+        finally:
+            for handle in aborts:
+                handle.cancel()
         if self.timer:
             self.timer.cancel()
             await asyncio.gather(self.timer, return_exceptions=True)
@@ -273,6 +281,10 @@ class Server:
             self.idle_since.pop(writer, None)
             self.db.sessions.disconnect(client)
             writer.close()
-            with suppress(ConnectionError, TimeoutError, ssl.SSLError):
-                async with asyncio.timeout(2):
+            try:
+                async with asyncio.timeout(CLOSE_TIMEOUT):
                     await writer.wait_closed()
+            except TimeoutError:
+                writer.transport.abort()
+            except (ConnectionError, ssl.SSLError):
+                pass
