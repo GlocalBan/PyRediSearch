@@ -67,9 +67,11 @@ async def measure(size: int) -> dict[str, int | float]:
             asyncio.timeout(30),
             Redis(host="127.0.0.1", port=port, protocol=2) as client,
         ):
+            sync_start = perf_counter()
             link.follow("127.0.0.1", int(proxy.sockets[0].getsockname()[1]))
             await wait_for(True)
             first = received
+            sync_ms = round((perf_counter() - sync_start) * 1000, 2)
             next(iter(primary.db.replication.feeds)).writer.transport.abort()
             await wait_for(False)
             start = perf_counter()
@@ -90,6 +92,7 @@ async def measure(size: int) -> dict[str, int | float]:
             return {
                 "documents": size,
                 "initial_bytes": first,
+                "initial_ms": sync_ms,
                 "reconnect_bytes": total - first,
                 "offline_ms": round(elapsed * 1000, 2),
                 "snapshots": link.syncs,

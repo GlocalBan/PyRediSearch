@@ -13,7 +13,7 @@ from uuid import uuid4
 
 from pyredisearch.persistence.codec import encode
 from pyredisearch.persistence.journal import Ticket
-from pyredisearch.protocol.resp import Request, error
+from pyredisearch.protocol.resp import WRITE_CHUNK, Request, error
 from pyredisearch.protocol.sync import (
     END,
     HELLO,
@@ -51,6 +51,34 @@ class Feed:
     async def drain(self) -> None:
         async with asyncio.timeout(5):
             await self.writer.drain()
+
+    async def send_initial(self, frames: Iterator[bytes], position: int, *, numbered: bool) -> None:
+        """Coalesce the snapshot or backlog, leaving live ticket boundaries intact."""
+        pending: list[bytes] = []
+        size = 0
+        for seq, data in enumerate(frames, position + 1):
+            prefix = OFFSET.pack(seq) if numbered else b""
+            length = len(prefix) + len(data)
+            if size and size + length > WRITE_CHUNK:
+                self.writer.write(b"".join(pending))
+                pending.clear()
+                size = 0
+            if length > WRITE_CHUNK:
+                if prefix:
+                    self.writer.write(prefix)
+                self.writer.write(data)
+            else:
+                pending.extend((prefix, data))
+                size += length
+            if seq % 128 == 0 or self.writer.transport.get_write_buffer_size() > WRITE_CHUNK:
+                if pending:
+                    self.writer.write(b"".join(pending))
+                    pending.clear()
+                    size = 0
+                await self.drain()
+                await asyncio.sleep(0)
+        if pending:
+            self.writer.write(b"".join(pending))
 
 
 class Replication:
@@ -151,13 +179,7 @@ class Replication:
             if db.journal and not await db.journal.barrier():
                 return
             writer.write(manifest(partial, self.history, target, count) if args else HELLO)
-            for i, data in enumerate(frames, position + 1):
-                if args:
-                    writer.write(OFFSET.pack(i))
-                writer.write(data)
-                if i % 128 == 0 or writer.transport.get_write_buffer_size() > 65536:
-                    await feed.drain()
-                    await asyncio.sleep(0)
+            await feed.send_initial(frames, position, numbered=bool(args))
             if args:
                 writer.write(OFFSET.pack(target))
             writer.write(END)

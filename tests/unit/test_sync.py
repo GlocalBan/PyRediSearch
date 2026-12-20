@@ -1,4 +1,5 @@
 import asyncio
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -245,3 +246,50 @@ async def test_exact_snapshot_budget_accepts_empty_key_and_value() -> None:
         ((b"a", Value(b"one")),),
         empty,
     ]
+
+
+@pytest.mark.parametrize("version", [1, 2])
+async def test_snapshot_writes_coalesce_small_records_preserving_wire_order(version: int) -> None:
+    from pyredisearch.protocol.sync import HELLO
+
+    db = Database()
+    link = db.replication
+    link.history = HISTORY
+    writer = Mock(spec=asyncio.StreamWriter)
+    writer.drain = AsyncMock()
+    writer.is_closing.return_value = True
+    writer.transport.get_write_buffer_size.return_value = 0
+    records = []
+    for i in range(1, 302):
+        key = str(i).encode()
+        value = Value(b"v" * (MAX_BULK if i == 150 else 400))
+        db.store.put(key, value, replay=True)
+        records.append((OFFSET.pack(i) if version == 2 else b"") + encode(((key, value),)))
+    args = (b"", OFFSET.pack(0)) if version == 2 else ()
+    await link._send(writer, args)
+    head = manifest(False, HISTORY, 0, len(records)) if version == 2 else HELLO
+    tail = (OFFSET.pack(0) if version == 2 else b"") + END
+    writes = [call.args[0] for call in writer.write.call_args_list]
+    assert b"".join(writes) == head + b"".join(records) + tail
+    assert len(writes) < 16
+    assert not link.feeds
+
+
+async def test_partial_batch_keeps_sequence_and_limits_each_buffer() -> None:
+    from pyredisearch.protocol.resp import WRITE_CHUNK
+
+    db = Database()
+    link = db.replication
+    link.history = HISTORY
+    writer = Mock(spec=asyncio.StreamWriter)
+    writer.is_closing.return_value = True
+    writer.drain = AsyncMock()
+    writer.transport.get_write_buffer_size.return_value = 0
+    for i in range(301):
+        link.publish(((b"k", Value(i.to_bytes(2) * 500)),), b"", None)
+    await link._send(writer, (HISTORY, OFFSET.pack(30)))
+    writes = [call.args[0] for call in writer.write.call_args_list]
+    records = b"".join(OFFSET.pack(i) + frame for i, frame in enumerate(link.backlog, 1) if i > 30)
+    assert b"".join(writes) == manifest(True, HISTORY, 301, 271) + records + OFFSET.pack(301) + END
+    assert max(map(len, writes)) <= WRITE_CHUNK
+    assert len(writes) < 16
