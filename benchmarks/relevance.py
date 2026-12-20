@@ -2,7 +2,7 @@
 
 import json
 import math
-from itertools import pairwise
+from itertools import pairwise, product
 from statistics import mean
 from unicodedata import combining, normalize
 
@@ -67,7 +67,41 @@ def bm25f(store: Store, query: str) -> dict[str, float]:
     return scores
 
 
+def partial_queries() -> dict[str, dict[str, int]]:
+    """Vary complete syllables, excluding both extremes already evaluated."""
+    cases: dict[str, dict[str, int]] = {}
+    for topic, labels in TOPICS.items():
+        extremes = (topic, plain(topic))
+        choices = [(word, plain(word)) for word in topic.split()]
+        for words in product(*choices):
+            query = " ".join(words)
+            if query in extremes:
+                continue
+            if cases.setdefault(query, labels) != labels:
+                raise ValueError("conflicting partial query judgments")
+    return cases
+
+
+def relaxed(store: Store, query: str) -> list[str]:
+    """Offline top ten for the benchmark's plain word sequences, not query DSL."""
+    words = query.split()
+    tiers = [query]
+    if len(words) > 1:
+        tiers.append(" OR ".join(words))
+    found: dict[bytes, None] = {}
+    for expression in tiers:
+        for fold in (False, True):
+            _, hits = store.index.search(expression.encode(), noaccents=fold)
+            for key, _ in hits:
+                found[key] = None
+                if len(found) == 10:
+                    return [item.decode() for item in found]
+    return [item.decode() for item in found]
+
+
 def rank(store: Store, query: str, mode: str) -> list[str]:
+    if mode == "relaxed":
+        return relaxed(store, query)
     if mode == "folded":
         query = plain(query)
     _, hits = store.index.search(query.encode(), count=len(DOCUMENTS))
@@ -88,11 +122,12 @@ def evaluate() -> dict[str, dict[str, dict[str, float]]]:
         "accented": TOPICS,
         "plain": {plain(q): labels for q, labels in TOPICS.items()},
         "ambiguous": AMBIGUOUS,
+        "partial": partial_queries(),
     }
     if len(groups["plain"]) != len(TOPICS):
         raise ValueError("multiple intents collapsed to one plain query")
     report: dict[str, dict[str, dict[str, float]]] = {}
-    for mode in ("exact", "pairs", "bm25f", "folded"):
+    for mode in ("exact", "pairs", "bm25f", "folded", "relaxed"):
         store = corpus(mode == "folded")
         report[mode] = {}
         for group, cases in groups.items():

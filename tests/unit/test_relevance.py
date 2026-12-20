@@ -44,3 +44,34 @@ def test_folded_search_keeps_exact_postings_after_merging_disjoint_terms() -> No
     before = {word: posting.copy() for word, posting in idx.postings.items()}
     assert idx.search(b"may", noaccents=True)[0] > idx.search("mây".encode())[0]
     assert idx.postings == before
+
+
+def test_relaxed_ranking_keeps_exact_hits_first_and_deduplicates() -> None:
+    from benchmarks.relevance import relaxed
+
+    store = corpus(False)
+    for query in [*TOPICS, *AMBIGUOUS, *(plain(q) for q in TOPICS)]:
+        result = relaxed(store, query)
+        exact = [key.decode() for key, _ in store.index.search(query.encode())[1]]
+        assert result[: len(exact)] == exact
+        assert len(result) == len(set(result)) <= 10
+    assert relaxed(store, "má")[0] == "e02"
+    assert relaxed(store, "ma")[0] == "e01"
+    assert relaxed(store, "mã")[0] == "e03"
+    assert "a05" in relaxed(store, "khôi phục dữ liệu")
+    assert relaxed(store, "khôi phục dữ liệu")[:2] == ["a01", "a02"]
+
+
+def test_partial_accent_quality_is_measured_on_the_same_queries() -> None:
+    from benchmarks.relevance import partial_queries
+
+    variants = partial_queries()
+    assert len(variants) == 82
+    assert variants["khoi phục du liệu"] == TOPICS["khôi phục dữ liệu"]
+    assert variants.keys().isdisjoint(TOPICS)
+    assert variants.keys().isdisjoint(map(plain, TOPICS))
+    report = evaluate()
+    for group in ("plain", "partial", "accented"):
+        for metric in ("ndcg", "recall"):
+            assert report["relaxed"][group][metric] > report["folded"][group][metric]
+    assert report["relaxed"]["ambiguous"] == report["exact"]["ambiguous"]
