@@ -636,3 +636,36 @@ def test_single_value_frame_matches_v1_without_staging_the_body(
     monkeypatch.setattr(zlib, "crc32", observe)
     assert encode(((key, value),)) == expected
     assert seen_body
+
+
+@pytest.mark.parametrize("fault", ["swap", "extra-link", "missing-rename"])
+def test_rewrite_checks_both_names_at_handover(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    path = tmp_path / "live"
+    disk = Disk(path)
+    offset = disk.open(Store())
+    frame = encode(((b"ack", Value(b"keep")),))
+    try:
+        write_snapshot(disk.tmp, ())
+        verified = verify_snapshot(disk.tmp, ())
+        disk.append([frame], durable=True)
+        if fault == "missing-rename":
+            monkeypatch.setattr(os, "replace", lambda src, dst: None)
+        else:
+
+            def interfere(src: BinaryIO, dst: BinaryIO, length: int) -> None:
+                dst.write(src.read(length))
+                if fault == "swap":
+                    disk.tmp.unlink()
+                    disk.tmp.write_bytes(MAGIC + encode(((b"ack", Value(b"lost")),)))
+                else:
+                    (tmp_path / "alias").hardlink_to(disk.tmp)
+
+            monkeypatch.setattr("shutil.copyfileobj", interfere)
+        with pytest.raises(OSError, match="path or length"):
+            disk.install(offset, verified, offset + len(frame), zlib.crc32(frame))
+        assert path.read_bytes() == MAGIC + frame
+        assert path.stat().st_nlink == 1
+    finally:
+        disk.close()

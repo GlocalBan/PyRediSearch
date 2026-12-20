@@ -171,15 +171,19 @@ class Disk:
             self.lock.close()
             raise
 
-    def check_end(self, expected: int) -> None:
-        # fsync can succeed on an unlinked file. Check the published name too.
-        current = self.path.lstat()
+    @staticmethod
+    def _check_path(path: Path, identity: os.stat_result, expected: int) -> None:
+        current = path.lstat()
         if (
-            not os.path.samestat(current, self.identity)
+            not os.path.samestat(current, identity)
             or current.st_nlink != 1
             or current.st_size != expected
         ):
             raise OSError("journal path or length changed")
+
+    def check_end(self, expected: int) -> None:
+        # fsync can succeed on an unlinked file. Check the published name too.
+        self._check_path(self.path, self.identity, expected)
 
     def append(self, frames: Iterable[bytes], durable: bool) -> None:
         self.file.writelines(frames)
@@ -225,7 +229,10 @@ class Disk:
                 raise OSError("source delta differs from submitted frames")
 
             self.check_end(journal_end)
+            # The open descriptor can outlive its name during the delta copy.
+            self._check_path(self.tmp, verified, end)
             os.replace(self.tmp, self.path)
+            self._check_path(self.path, verified, end)
         except BaseException:
             replacement.close()
             self.file.seek(0, os.SEEK_END)
