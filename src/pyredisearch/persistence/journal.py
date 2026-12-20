@@ -15,6 +15,20 @@ type Ticket = asyncio.Event
 MAX_PENDING = 32 << 20
 
 
+async def _finish_io[T](task: asyncio.Task[T]) -> T:
+    """Defer caller cancellation until the worker relinquishes disk ownership."""
+    cancelled = None
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+    result = task.result()
+    if cancelled is not None:
+        raise cancelled
+    return result
+
+
 @dataclass(slots=True)
 class RewriteDelta:
     start: int
@@ -51,7 +65,13 @@ class Journal:
         self.rewrite_status = "idle"
 
     async def start(self, store: Store) -> None:
-        self.end = self.base_size = await asyncio.to_thread(self.disk.open, store)
+        opening = asyncio.create_task(asyncio.to_thread(self.disk.open, store))
+        try:
+            self.end = self.base_size = await _finish_io(opening)
+        except asyncio.CancelledError:
+            if not opening.cancelled():
+                await _finish_io(asyncio.create_task(asyncio.to_thread(self.disk.close)))
+            raise
         self.worker = asyncio.create_task(self._write())
 
     @property
@@ -190,6 +210,9 @@ class Journal:
 
     async def close(self) -> None:
         self.queue.shutdown()
+        await _finish_io(asyncio.create_task(self._drain_and_close()))
+
+    async def _drain_and_close(self) -> None:
         try:
             if self.worker:
                 await self.worker

@@ -819,3 +819,57 @@ def test_missing_sidecar_cannot_admit_second_writer(tmp_path: Path, rewrite: boo
     second.open(recovered)
     second.close()
     assert recovered.get(b"key") == Value(b"ack")
+
+
+@pytest.mark.parametrize("phase", ["start", "close"])
+async def test_cancellation_waits_for_disk_ownership(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    path = tmp_path / "db"
+    log = Journal(path, "always")
+    loop = asyncio.get_running_loop()
+    entered = asyncio.Event()
+    release = threading.Event()
+
+    def pause() -> None:
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(5)
+
+    if phase == "start":
+        original = log.disk.open
+
+        def opening(store: Store) -> int:
+            end = original(store)
+            pause()
+            return end
+
+        monkeypatch.setattr(log.disk, "open", opening)
+        task = asyncio.create_task(log.start(Store()))
+    else:
+        await log.start(Store())
+        append = log.disk.append
+
+        def writing(frames: Iterable[bytes], durable: bool) -> None:
+            pause()
+            append(frames, durable)
+
+        monkeypatch.setattr(log.disk, "append", writing)
+        log.submit(((b"k", Value(b"v")),))
+        task = asyncio.create_task(log.close())
+
+    try:
+        await asyncio.wait_for(entered.wait(), 3)
+        for _ in range(2):
+            task.cancel()
+            await asyncio.sleep(0)
+    finally:
+        release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert log.disk.file.closed and log.disk.lock.closed
+    assert log.worker is None or (log.worker.done() and not log.worker.cancelled())
+    recovered = Store()
+    disk = Disk(path)
+    disk.open(recovered)
+    disk.close()
+    assert recovered.get(b"k") == (Value(b"v") if phase == "close" else None)
