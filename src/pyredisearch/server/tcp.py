@@ -187,6 +187,9 @@ class Server:
                                 if self.db.access.authenticate(request[1:]) != b"replica":
                                     writer.write(WRONGPASS)
                                     return
+                                if parser.compact():
+                                    writer.write(error("ERR expected AUTH before PY.SYNC"))
+                                    return
                                 first = False
                                 writer.write(OK)
                                 continue

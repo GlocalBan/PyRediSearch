@@ -3,6 +3,7 @@ import json
 import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from redis.asyncio import Redis
@@ -225,3 +226,22 @@ async def test_read_account_cannot_see_events_from_previous_login(accounts: Path
         assert not server.db.sessions.subscribers
     finally:
         await server.close()
+
+
+@pytest.mark.parametrize(
+    "trailer", [b"*", encode((b"PY.SYNC",)), encode((b"PY.SYNC", b"", bytes(8)))]
+)
+async def test_sync_auth_requires_a_separate_handshake(accounts: Path, trailer: bytes) -> None:
+    server = Server(Database(access=Access.load(accounts / "users.acl")))
+    token = read_token(accounts / "replica.token")
+    # Put the trailer in the same read regardless of TCP segmentation on the host.
+    reader = asyncio.StreamReader()
+    reader.feed_data(encode((b"AUTH", b"replica", token)) + trailer)
+    reader.feed_eof()
+    writer = Mock(spec=asyncio.StreamWriter)
+    writer.wait_closed = AsyncMock()
+    await server.handle(reader, writer, sync_only=True)
+    writer.write.assert_called_once_with(b"-ERR expected AUTH before PY.SYNC\r\n")
+    writer.close.assert_called_once()
+    assert not server.db.replication.history
+    assert not server.db.replication.feeds

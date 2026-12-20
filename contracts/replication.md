@@ -8,7 +8,7 @@ Khi không bật ACL, mặc định node chính nhận PY.SYNC làm yêu cầu �
 
 Ví dụ trên cùng máy, chạy node chính với `--port 6379 --replication-port 6390`, node phụ với `--port 6380 --replicaof 127.0.0.1 6390`. Ứng dụng tiếp tục gửi lệnh đến 6379 hoặc đọc tại 6380. Dùng cổng 6390 khi sao lưu. Các tiến trình cùng máy có thể kết nối loopback. Chỉ dùng cấu hình này trong môi trường cục bộ tin cậy.
 
-Khi [bật ACL](../docs/access.md), cổng dữ liệu từ chối mở luồng ngay cả khi chưa cấu hình cổng riêng. Trên cổng riêng, client gửi `AUTH replica token` và phải nhận `+OK` trước khi gửi PY.SYNC. Nếu thiếu AUTH hoặc sai thông tin, máy chủ báo lỗi và đóng socket. Không mở ảnh hay hàng delta trước khi xác thực thành công. Các quy tắc dưới đây áp dụng sau bước này.
+Khi [bật ACL](../docs/access.md), cổng dữ liệu từ chối mở luồng ngay cả khi chưa cấu hình cổng riêng. Trên cổng riêng, client gửi `AUTH replica token` và phải nhận `+OK` trước khi gửi PY.SYNC. Nếu cùng lần đọc đã có byte sau AUTH, máy chủ trả lỗi và đóng kết nối trước khi cấp luồng. TCP có thể chia dữ liệu thành nhiều lần đọc, nên phía gửi luôn phải tự đợi phản hồi. Nếu thiếu AUTH hoặc sai thông tin, máy chủ báo lỗi và đóng socket. Không mở ảnh hay hàng delta trước khi xác thực thành công. Các quy tắc dưới đây áp dụng sau bước này.
 
 Khi bật TLS, bản sao dùng `--upstream-ca` và công cụ sao lưu dùng `--tls-ca` để kiểm tra chứng chỉ và tên hoặc IP nguồn trước mọi AUTH và PY.SYNC. Không có bản tin bắt tay dạng rõ trên cổng TLS. Chỉ tùy chọn khởi động mới nhận đường dẫn tệp CA và mã truy cập, lệnh REPLICAOF vẫn chỉ phục vụ trường hợp loopback không yêu cầu chúng.
 
