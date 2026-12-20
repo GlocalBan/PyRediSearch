@@ -180,12 +180,21 @@ class _OncePerDocument(Mapping[bytes, int]):
         return 1
 
 
+class _TermPosting(dict[bytes, int]):
+    """Own one spelling for all documents until the last occurrence is removed."""
+
+    __slots__ = ("word",)
+
+    def __init__(self, word: str) -> None:
+        self.word = word
+
+
 class Index:
     def __init__(self) -> None:
         self.trie = Trie()
-        self.postings: dict[str, dict[bytes, int]] = {}
+        self.postings: dict[str, _TermPosting] = {}
         self._folded_once: set[str] = set()
-        self.docs: dict[bytes, Counter[str]] = {}
+        self.docs: dict[bytes, tuple[str, ...]] = {}
         self.lengths: dict[bytes, int] = {}
         self.total = 0
         self._shortest: list[tuple[int, bytes]] = []
@@ -201,14 +210,18 @@ class Index:
     def add(self, key: bytes, terms: Counter[str]) -> None:
         self._shortest.clear()
         self._folded_once.clear()
-        self.docs[key] = terms
+        # Removal needs distinct terms only. Frequencies live in the postings.
+        words = []
         self.lengths[key] = size = terms.total()
         self.total += size
         for word, tf in terms.items():
-            if word not in self.postings:
-                self.postings[word] = {}
+            posting = self.postings.get(word)
+            if posting is None:
+                posting = self.postings[word] = _TermPosting(word)
                 self.trie.insert(word)
-            self.postings[word][key] = tf
+            posting[key] = tf
+            words.append(posting.word)
+        self.docs[key] = tuple(words)
 
     def remove(self, key: bytes) -> None:
         self._shortest.clear()

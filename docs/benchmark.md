@@ -267,3 +267,15 @@ Chạy `python -m benchmarks.memory` trên Python 3.13.5. Tạo sẵn 40.000 t�
 | 16 chữ cái ASCII ngẫu nhiên, seed 1234 | 119.681.728 | 6.626.818 | 94,5% |
 
 Cây nén giữ một nút tại điểm phân nhánh hoặc nơi kết thúc từ. Nút lá chỉ tạo bảng con khi được mở rộng. Mức giảm phụ thuộc độ dài và mức dùng chung tiền tố. Các số này chỉ tính phần cây, chưa gồm tài liệu, danh sách posting và bộ nhớ khác của tiến trình. Cách tính maxmemory không đổi.
+
+### Bộ nhớ tài liệu và chỉ mục
+
+Chạy `python -m benchmarks.memory` trên CPython 3.13.5. Phần `document_memory` đo bằng `tracemalloc` từ trước khi tạo tài liệu đến ngay sau khi nạp xong. Mỗi mẫu dùng một kho mới và đường nạp replay, gồm nội dung gốc, các nút LRU và chỉ mục. Bảng so sánh với `0944bb8` chạy cùng hàm đo. Đơn vị là byte cấp phát Python còn sống, không phải RSS.
+
+| Dữ liệu | Số tài liệu | Số từ phân biệt | Trước | Sau | Giảm |
+|---|---:|---:|---:|---:|---:|
+| 5 từ, mã lặp theo chu kỳ 1.000 | 50.000 | 1.004 | 59.369.025 | 37.745.059 | 36,4% |
+| 38 từ, nhiều từ dùng chung | 10.000 | 134 | 53.533.159 | 21.494.125 | 59,8% |
+| 64 từ riêng cho mỗi tài liệu | 1.200 | 76.800 | 35.730.314 | 35.087.114 | 1,8% |
+
+Mỗi tài liệu giữ một tham chiếu cho mỗi từ phân biệt để gỡ khi xóa. Các tài liệu dùng chung chuỗi từ đã chuẩn hóa. Tần suất từng từ theo ID chỉ lưu trong bảng posting. Với nhóm đầu, số đối tượng chuỗi trong danh sách từ của tài liệu giảm từ 250.000 xuống 1.004. Khi mọi từ đều riêng, chi phí quản lý từng posting gần bằng phần tiết kiệm được. Trong ba lượt đo riêng không bật `tracemalloc`, trung vị thời gian nạp nhóm toàn từ riêng tăng từ 191 lên 212 ms. Cách tính dung lượng logic và ngưỡng đuổi LRU không đổi.

@@ -85,6 +85,33 @@ def trie_memory() -> None:
         print(f"terms={len(words)} shared={shared} trie_bytes={retained} peak_bytes={peak}")
 
 
+def document_memory() -> None:
+    """Include values, LRU nodes, vocabulary and both directions of the index."""
+    for case, count in (("short", 50_000), ("shared", 10_000), ("unique", 1_200)):
+        store = Store()
+        gc.collect()
+        tracemalloc.start()
+        try:
+            for i in range(count):
+                if case == "short":
+                    body = f"dữ liệu đám mây mã{i % 1000}"
+                elif case == "shared":
+                    body = "tìm kiếm tiếng việt dữ liệu " + " ".join(
+                        f"thuật{(i + j) % 128}" for j in range(32)
+                    )
+                else:
+                    body = " ".join(f"chỉmục{i}t{j}" for j in range(64))
+                store.put(i.to_bytes(4), Value(body.encode(), True), replay=True)
+            retained = tracemalloc.get_traced_memory()[0]
+        finally:
+            tracemalloc.stop()
+        copies = len({id(word) for words in store.index.docs.values() for word in words})
+        print(
+            f"case={case} documents={count} terms={len(store.index.postings)} "
+            f"spellings={copies} retained_bytes={retained} logical_bytes={store.used}"
+        )
+
+
 def frame_memory() -> None:
     effects = ((b"key", Value(b"x" * MAX_BULK)),)
     tracemalloc.start()
@@ -99,6 +126,7 @@ def frame_memory() -> None:
 def main() -> None:
     frame_memory()
     trie_memory()
+    document_memory()
     asyncio.run(interrupted_snapshots())
     s = Store()
     tracemalloc.start()

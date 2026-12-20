@@ -120,6 +120,7 @@ def test_index_invariants(ops: list[tuple[int, str]]) -> None:
             s.put(k, doc(op) if op != "str" else Value(b"x"))
         live = {key: v.data.decode().split() for key, v in s.items() if v.doc}
         assert s.index.docs.keys() == live.keys()
+        assert s.index.docs == {key: tuple(dict.fromkeys(words)) for key, words in live.items()}
         words = {w for row in live.values() for w in row}
         assert words == s.index.postings.keys() == set(s.index.trie.words())
         assert s.index.total == sum(map(len, live.values()))
@@ -268,7 +269,9 @@ def test_exclusions_preserve_positive_scores_and_do_not_mutate_postings() -> Non
 
 
 @pytest.mark.parametrize("dense", [True, False])
-def test_wide_search_avoids_per_document_lookups_for_every_query_term(dense: bool) -> None:
+def test_wide_search_avoids_per_document_lookups_for_every_query_term(
+    dense: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
     s = Store()
     tags = [f"tag{i}" for i in range(12)]
     query = " OR ".join(tags).encode()
@@ -285,7 +288,8 @@ def test_wide_search_avoids_per_document_lookups_for_every_query_term(dense: boo
             return super().get(key, default)
 
     expected = idx.search(query, 11, 10)
-    idx.postings = {word: CountingPosting(posting) for word, posting in idx.postings.items()}
+    probes = {word: CountingPosting(posting) for word, posting in idx.postings.items()}
+    monkeypatch.setattr(idx, "postings", probes)
     assert idx.search(query, 11, 10) == expected
     assert lookups < 100 * len(tags) // 2
 
@@ -329,7 +333,7 @@ def test_search_work_boundaries(query: bytes, budget: int, fold: bool) -> None:
     assert idx.search(query, noaccents=fold) == expected
 
 
-def test_search_work_charged_before_merged_ids_and_ranking() -> None:
+def test_search_work_charged_before_merged_ids_and_ranking(monkeypatch: pytest.MonkeyPatch) -> None:
     s = Store()
     for i in range(10):
         s.put(bytes([i]), doc("ma má common"))
@@ -345,7 +349,8 @@ def test_search_work_charged_before_merged_ids_and_ranking() -> None:
         def copy(self) -> Never:
             raise AssertionError("merged variants")
 
-    idx.postings = {term: NoScan(data) for term, data in idx.postings.items()}
+    probes = {term: NoScan(data) for term, data in idx.postings.items()}
+    monkeypatch.setattr(idx, "postings", probes)
     for raw, fold in [(b"ma", True), (b"ma", False), (b"ma OR common", False)]:
         with pytest.raises(SearchError, match="work limit"):
             idx.search(raw, noaccents=fold, work=index.SearchWork(1))
@@ -413,11 +418,11 @@ def test_large_single_term_pages_match_full_bm25_after_folding_and_updates(
     s.delete((3).to_bytes(2))
     s.put((9).to_bytes(2), Value(b"changed"))
     idx = s.index
-    frequencies = {
-        key: terms["ma"] + terms["má"]
-        for key, terms in idx.docs.items()
-        if "ma" in terms or "má" in terms
-    }
+    frequencies = {}
+    for key, value in s.items():
+        words = value.data.decode().split()
+        if tf := words.count("ma") + words.count("má"):
+            frequencies[key] = tf
     n, df = len(idx.docs), len(frequencies)
     weight = math.log1p((n - df + 0.5) / (df + 0.5)) * 2.2
     scale = 0.9 * n / idx.total
@@ -471,7 +476,7 @@ def test_common_terms_keep_id_and_length_together_after_reinsertion() -> None:
         assert store.delete(key)
         store.put(key, doc("mây trời" + " sáng" * (i % 5)))
     idx = store.index
-    expected = sorted((terms.total(), key) for key, terms in idx.docs.items())
+    expected = sorted((len(value.data.split()), key) for key, value in store.items() if value.doc)
     for query in ("mây", "mây AND trời"):
         for offset, count in ((0, 1), (12, 10), (170, 100)):
             total, hits = idx.search(query.encode(), offset, count)
@@ -551,3 +556,17 @@ def test_folded_universal_proof_expires_with_documents(monkeypatch: pytest.Monke
     store.put(b"\1", doc("máy máy"))
     for _ in range(2):
         assert idx.search(b"may", noaccents=True)[1][0][0] == b"\1"
+
+
+def test_repeated_terms_share_text_and_keep_individual_frequencies() -> None:
+    store = Store()
+    for i in range(100):
+        store.put(bytes([i]), doc("điện " * (i + 1) + f"mã{i}"))
+    idx = store.index
+    spellings = [word for words in idx.docs.values() for word in words if word == "điện"]
+    assert len(spellings) == 100
+    assert len({id(word) for word in spellings}) == 1
+    assert idx.postings["điện"] == {bytes([i]): i + 1 for i in range(100)}
+    for i in range(100):
+        store.delete(bytes([i]))
+    assert not idx.docs and not idx.postings and not idx.trie.children
