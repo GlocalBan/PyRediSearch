@@ -6,7 +6,7 @@ from pathlib import Path
 from time import monotonic
 
 from pyredisearch.persistence.codec import encode
-from pyredisearch.persistence.disk import Disk, Snapshot, write_snapshot
+from pyredisearch.persistence.disk import Disk, Snapshot, verify_snapshot, write_snapshot
 from pyredisearch.storage.store import Effects, Store
 
 type Ticket = asyncio.Event
@@ -80,6 +80,8 @@ class Journal:
     async def _rewrite(self, snapshot: Snapshot, offset: int, target: Ticket | None) -> None:
         try:
             await asyncio.to_thread(write_snapshot, self.disk.tmp, snapshot)
+            verified = await asyncio.to_thread(verify_snapshot, self.disk.tmp, snapshot)
+            del snapshot
             if target:
                 await target.wait()
             async with self.io:
@@ -87,7 +89,9 @@ class Journal:
                     self.rewrite_status = "failed"
                     return
                 try:
-                    self.end = self.base_size = await asyncio.to_thread(self.disk.install, offset)
+                    self.end = self.base_size = await asyncio.to_thread(
+                        self.disk.install, offset, verified, self.end
+                    )
                 except OSError:
                     self.failed = True
                     raise

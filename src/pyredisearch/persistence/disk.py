@@ -64,6 +64,24 @@ def write_snapshot(path: Path, snapshot: Snapshot) -> None:
         raise
 
 
+def verify_snapshot(path: Path, snapshot: Snapshot) -> os.stat_result:
+    """Compare the synced image with the immutable cut before pausing the writer."""
+    try:
+        with open(path, "rb", opener=_private) as stream:
+            if stream.read(len(MAGIC)) != MAGIC:
+                raise OSError("invalid rewrite header")
+            for item in snapshot:
+                frame = encode((item,))
+                if stream.read(len(frame)) != frame:
+                    raise OSError("rewrite frame mismatch")
+            if stream.read(1):
+                raise OSError("unexpected rewrite tail")
+            return os.fstat(stream.fileno())
+    except OSError:
+        path.unlink(missing_ok=True)
+        raise
+
+
 def replay(stream: BinaryIO, store: Store, *, repair: bool = True) -> int:
     stream.seek(0)
     if stream.read(len(MAGIC)) != MAGIC:
@@ -137,15 +155,36 @@ class Disk:
         else:
             self.file.flush()
 
-    def install(self, offset: int) -> int:
+    def install(self, offset: int, verified: os.stat_result, journal_end: int) -> int:
         # The writer is paused only for the delta and atomic handover.
         self.file.seek(offset)
         replacement = open(self.tmp, "r+b", opener=_private)
         try:
+            current = os.fstat(replacement.fileno())
+            if (
+                not os.path.samestat(current, verified)
+                or current.st_size != verified.st_size
+                or current.st_ctime_ns != verified.st_ctime_ns
+            ):
+                raise OSError("rewrite changed after verification")
+            if offset > journal_end or os.fstat(self.file.fileno()).st_size != journal_end:
+                raise OSError("journal size changed during rewrite")
             replacement.seek(0, os.SEEK_END)
             shutil.copyfileobj(self.file, replacement, 1 << 20)
             sync(replacement)
-            end = replacement.tell()
+            end = verified.st_size + journal_end - offset
+            if os.fstat(replacement.fileno()).st_size != end:
+                raise OSError("incomplete rewrite delta")
+            self.file.seek(offset)
+            replacement.seek(verified.st_size)
+            remaining = journal_end - offset
+            while remaining:
+                size = min(remaining, 1 << 20)
+                chunk = self.file.read(size)
+                if len(chunk) != size or replacement.read(size) != chunk:
+                    raise OSError("rewrite delta mismatch")
+                remaining -= size
+
             os.replace(self.tmp, self.path)
         except BaseException:
             replacement.close()

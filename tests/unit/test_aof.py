@@ -3,12 +3,20 @@ import os
 import threading
 from collections.abc import Iterable
 from pathlib import Path
+from typing import BinaryIO
 
 import pytest
 
 from pyredisearch.persistence import journal as module
 from pyredisearch.persistence.codec import MAGIC, CorruptLog, encode
-from pyredisearch.persistence.disk import Disk, Snapshot, replay, sync_directory, write_snapshot
+from pyredisearch.persistence.disk import (
+    Disk,
+    Snapshot,
+    replay,
+    sync_directory,
+    verify_snapshot,
+    write_snapshot,
+)
 from pyredisearch.persistence.journal import Journal
 from pyredisearch.storage.store import Store, Value
 
@@ -172,7 +180,7 @@ def test_process_lock_and_failed_replace(tmp_path: Path, monkeypatch: pytest.Mon
 
     monkeypatch.setattr(os, "replace", fail)
     with pytest.raises(OSError):
-        disk.install(len(MAGIC))
+        disk.install(len(MAGIC), verify_snapshot(disk.tmp, ((b"k", Value(b"v")),)), len(MAGIC))
     disk.close()
     assert path.read_bytes() == original
 
@@ -246,7 +254,7 @@ def test_journals_and_rewrites_are_private_even_with_permissive_umask(tmp_path: 
             assert os.fstat(disk.lock.fileno()).st_mode & 0o777 == 0o600
             write_snapshot(disk.tmp, ((b"k", Value(b"v")),))
             assert disk.tmp.stat().st_mode & 0o777 == 0o600
-            disk.install(len(MAGIC))
+            disk.install(len(MAGIC), verify_snapshot(disk.tmp, ((b"k", Value(b"v")),)), len(MAGIC))
             assert path.stat().st_mode & 0o777 == 0o600
         finally:
             disk.close()
@@ -407,3 +415,74 @@ async def test_disabled_or_failed_journal_skips_automatic_rewrite(tmp_path: Path
             assert log.rewrite is None
         finally:
             await log.close()
+
+
+@pytest.mark.parametrize("fault", ["short", "flip", "missing-frame"])
+async def test_damaged_rewrite_never_replaces_acknowledged_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    path = tmp_path / "db"
+    store = Store()
+    log = Journal(path, "always")
+    await log.start(store)
+
+    def damaged(file: Path, image: Snapshot) -> None:
+        write_snapshot(file, image)
+        data = bytearray(file.read_bytes())
+        if fault == "short":
+            data.pop()
+        elif fault == "flip":
+            data[-1] ^= 1
+        else:
+            del data[len(MAGIC) + len(encode(image[:1])) :]
+        file.write_bytes(data)
+
+    try:
+        for key in (b"a", b"b"):
+            store.put(key, Value(key))
+            log.submit(store.take_changes())
+        assert await log.barrier()
+        original = path.stat().st_ino
+        with monkeypatch.context() as patch:
+            patch.setattr(module, "write_snapshot", damaged)
+            assert log.compact(store) and log.rewrite
+            await log.rewrite
+        assert path.stat().st_ino == original
+        assert log.rewrite_failures == 1 and not log.failed
+        assert not log.disk.tmp.exists()
+        assert log.compact(store) and log.rewrite
+        await log.rewrite
+        assert log.rewrites == 1
+    finally:
+        await log.close()
+    recovered = Store()
+    with path.open("rb") as stream:
+        replay(stream, recovered, repair=False)
+    assert dict(recovered.items()) == {b"a": Value(b"a"), b"b": Value(b"b")}
+
+
+@pytest.mark.parametrize("fault", ["short", "flip", "changed-image"])
+def test_install_checks_live_delta_and_verified_image(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    path = tmp_path / "db"
+    disk = Disk(path)
+    offset = disk.open(Store())
+    frame = encode(((b"delta", Value(b"v")),))
+    try:
+        write_snapshot(disk.tmp, ())
+        verified = verify_snapshot(disk.tmp, ())
+        disk.append([frame], durable=True)
+        if fault == "changed-image":
+            disk.tmp.write_bytes(b"")
+        else:
+
+            def damage(src: object, dest: BinaryIO, length: int) -> None:
+                dest.write(frame[:-1] if fault == "short" else frame[:-1] + b"!")
+
+            monkeypatch.setattr("shutil.copyfileobj", damage)
+        with pytest.raises(OSError):
+            disk.install(offset, verified, offset + len(frame))
+        assert path.read_bytes() == MAGIC + frame
+    finally:
+        disk.close()
