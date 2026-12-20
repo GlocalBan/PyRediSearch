@@ -17,7 +17,7 @@ Một request là `*<argc>\r\n` rồi đúng argc lần `$<n>\r\n<payload đúng
 $3\r\na\r\n\r\n
 ```
 
-Chấp nhận dòng CRLF rỗng giữa các frame để nhận ECHO cuối của `redis-cli --pipe`. Duy trì bytearray, vị trí đọc, số đối số còn thiếu và độ dài bulk đang đợi. Không tiêu thụ bulk thiếu byte. Sao chép một lần khi trao payload hoàn chỉnh cho engine. Pipeline giữ thứ tự kể cả khi lỗi cú pháp lệnh. Frame hỏng trả `-ERR Protocol error` rồi ngắt sau các câu trả lời hợp lệ trước đó. EOF giữa frame bỏ phần thiếu. Hạn chế lượng xử lý mỗi lượt, chờ `drain` và chủ động nhường event loop.
+Chấp nhận dòng CRLF rỗng giữa các frame để nhận ECHO cuối của `redis-cli --pipe`. Duy trì bytearray, vị trí đọc, số đối số còn thiếu và độ dài bulk đang đợi. Không tiêu thụ bulk thiếu byte. Mỗi đối số đã đủ byte được sao chép một lần. Trước khi chờ đọc tiếp, bộ đệm bỏ phần đã phân tích nhưng vẫn tính các byte đó vào giới hạn frame. Nếu còn thiếu đối số thì thời hạn nhận lệnh vẫn áp dụng ngay cả khi bộ đệm đã rỗng. Pipeline giữ thứ tự kể cả khi lỗi cú pháp lệnh. Frame hỏng trả `-ERR Protocol error` rồi ngắt sau các câu trả lời hợp lệ trước đó. EOF giữa frame bỏ phần thiếu. Hạn chế lượng xử lý mỗi lượt, chờ `drain` và chủ động nhường event loop.
 
 ## Lệnh
 

@@ -47,20 +47,23 @@ class Parser:
         self.buf = bytearray()
         self.pos = 0
         self.start = 0
+        self.consumed = 0
         self.remaining = 0
         self.size = -1
         self.args: list[bytes] = []
 
     def compact(self) -> bool:
-        """Discard completed requests before waiting. Return whether bytes remain."""
-        if self.start:
-            del self.buf[: self.start]
-            self.pos -= self.start
-            self.start = 0
-        return bool(self.buf)
+        """Drop parsed bytes while counting them towards the current frame limit."""
+        if self.pos:
+            # Bulk arguments already own their bytes. Only a partial header or
+            # unfinished payload needs to survive until the next read.
+            self.consumed += self.pos - self.start
+            del self.buf[: self.pos]
+            self.pos = self.start = 0
+        return bool(self.remaining or self.buf)
 
     def feed(self, chunk: bytes) -> None:
-        if self.start:
+        if self.pos:
             self.compact()
         self.buf.extend(chunk)
 
@@ -103,7 +106,10 @@ class Parser:
                 length = self._length(36)  # '$'
                 if length is None:
                     return None
-                if length > MAX_BULK or self.pos + length + 2 - self.start > MAX_FRAME:
+                if (
+                    length > MAX_BULK
+                    or self.consumed + self.pos - self.start + length + 2 > MAX_FRAME
+                ):
                     raise ProtocolError
                 self.size = length
             end = self.pos + self.size
@@ -117,6 +123,7 @@ class Parser:
             self.pos = end + 2
             self.remaining -= 1
         self.start = self.pos
+        self.consumed = 0
         result = tuple(self.args)
         self.args.clear()
         return result

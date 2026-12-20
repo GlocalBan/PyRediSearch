@@ -8,7 +8,7 @@ import tracemalloc
 from pathlib import Path
 
 from pyredisearch.persistence.journal import Journal
-from pyredisearch.protocol.resp import MAX_BULK, OK, encode
+from pyredisearch.protocol.resp import MAX_BULK, OK, Parser, encode
 from pyredisearch.server.commands import Database
 from pyredisearch.server.tcp import Server
 
@@ -47,7 +47,30 @@ async def measure(aof: Path | None) -> dict[str, int | bool]:
         await server.close()
 
 
+def measure_partial() -> dict[str, int | str]:
+    """Hold complete arguments while waiting for the last bulk of each request."""
+    wire = encode((b"SET", b"k" * 1024, b"x" * MAX_BULK, b"GET")).removesuffix(b"$3\r\nGET\r\n")
+    tracemalloc.start()
+    try:
+        clients = [Parser() for _ in range(24)]
+        for client in clients:
+            for pos in range(0, len(wire), 65536):
+                client.feed(wire[pos : pos + 65536])
+                if client.pop() is not None or not client.compact():
+                    raise RuntimeError("lost partial request")
+        current, peak = tracemalloc.get_traced_memory()
+        return {
+            "workload": "partial",
+            "clients": len(clients),
+            "retained_bytes": current,
+            "peak_bytes": peak,
+        }
+    finally:
+        tracemalloc.stop()
+
+
 def main() -> None:
+    print(json.dumps(measure_partial()))
     with tempfile.TemporaryDirectory() as tmp:
         for path in (None, Path(tmp) / "idle.aof"):
             print(json.dumps(asyncio.run(measure(path))))

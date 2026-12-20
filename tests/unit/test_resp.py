@@ -64,9 +64,45 @@ def test_read_boundary_retains_only_the_incomplete_frame() -> None:
         assert parser.pop() is not None
         assert parser.pop() is None
         assert parser.compact() == bool(partial)
-        assert bytes(parser.buf) == partial
+        assert bytes(parser.buf) == partial.split(b"\r\n")[-1]
         if partial:
             wire = encode((b"PING",))
             parser.feed(b"\n" + wire if partial == b"\r" else wire[len(partial) :])
             assert parser.pop() == (b"PING",)
             assert parser.pop() is None
+
+
+def test_release_decoded_bulk_without_losing_pending_request() -> None:
+    parser = Parser()
+    large = b"x" * (1 << 20)
+    parser.feed(b"*2\r\n$1048576\r\n" + large + b"\r\n")
+    assert parser.pop() is None
+    assert parser.compact() and parser.compact()
+    assert not parser.buf
+    parser.feed(b"$4\r\nGE")
+    assert parser.pop() is None and parser.compact()
+    assert parser.buf == b"GE"
+    parser.feed(b"T!\r\n" + encode((b"PING",)))
+    assert parser.pop() == (large, b"GET!")
+    assert parser.pop() == (b"PING",)
+    assert not parser.compact()
+
+
+def test_compacting_mid_frame_preserves_exact_limit() -> None:
+    parser = Parser()
+    first = b"x" * (1 << 20)
+    prefix = b"*2\r\n$1048576\r\n" + first + b"\r\n"
+    for extra in (0, 1):
+        parser.feed(encode((b"PING",)) + prefix)
+        assert parser.pop() == (b"PING",)
+        assert parser.pop() is None and parser.compact()
+        length = (2 << 20) - len(prefix) - len(b"$1048576\r\n\r\n") + extra
+        parser.feed(b"$%d\r\n" % length)
+        if extra:
+            with pytest.raises(ProtocolError):
+                parser.pop()
+        else:
+            assert parser.pop() is None and parser.compact()
+            parser.feed(b"y" * length + b"\r\n")
+            assert parser.pop() == (first, b"y" * length)
+            assert not parser.compact()
