@@ -140,3 +140,62 @@ async def test_snapshot_spans_multiple_write_buffers(tmp_path: Path) -> None:
             }
     finally:
         await server.close()
+
+
+async def test_restore_publishes_a_private_independent_journal(tmp_path: Path) -> None:
+    source = tmp_path / "image"
+    dest = tmp_path / "db"
+    body = bytes(range(256)) * 4096
+    raw = MAGIC + encode(
+        (
+            (b"binary", Value(body)),
+            (b"doc", Value("dữ liệu".encode(), True)),
+            (b"expired", Value(b"old", until=1)),
+        )
+    )
+    source.write_bytes(raw)
+    expected = hashlib.sha256(raw).hexdigest()
+    result = await cli("restore", source, dest, "--sha256", expected.upper())
+    assert result == await cli("check", dest, "--sha256", expected)
+    assert result["keys"] == 2 and result["documents"] == 1
+    assert not source.samefile(dest) and dest.stat().st_nlink == 1
+    assert dest.stat().st_mode & 0o077 == 0
+    assert dest.read_bytes() == raw
+    server = Server(Database(journal=Journal(dest, "always")))
+    port = await server.start()
+    try:
+        async with Redis(host="127.0.0.1", port=port, protocol=2) as client:
+            assert await client.get("binary") == body
+            call: Callable[..., Awaitable[object]] = client.execute_command
+            assert await call("FT.SEARCH", "du lieu", "NOACCENTS") == [1, b"doc"]
+            assert await client.get("expired") is None
+            assert await client.set("new", "entry")
+    finally:
+        await server.close()
+    assert source.read_bytes() == raw
+    assert dest.stat().st_size > len(raw)
+
+
+async def test_restore_refuses_existing_destination_and_invalid_images(tmp_path: Path) -> None:
+    source = tmp_path / "image"
+    dest = tmp_path / "db"
+    raw = MAGIC + encode(((b"k", Value(b"value")),))
+    source.write_bytes(raw)
+    await cli("restore", source, source, error="File exists")
+    dest.write_bytes(b"keep")
+    await cli("restore", source, dest, error="File exists")
+    assert dest.read_bytes() == b"keep"
+    dest.unlink()
+    await cli("restore", source, dest, "--sha256", "0" * 64, error="digest mismatch")
+    await cli("restore", source, dest, "--maxmemory", 4, error="maxmemory")
+    assert (
+        await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == [source]
+        and source.read_bytes() == raw
+    )
+    for damaged, error in ((raw[:-1], "incomplete"), (raw[:-1] + b"!", "CRC")):
+        source.write_bytes(damaged)
+        await cli("restore", source, dest, error=error)
+        assert (
+            await asyncio.to_thread(lambda: list(tmp_path.iterdir())) == [source]
+            and source.read_bytes() == damaged
+        )

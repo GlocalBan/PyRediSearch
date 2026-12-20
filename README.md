@@ -116,7 +116,7 @@ Có thể [tách cổng đồng bộ](contracts/replication.md#tách-cổng-đ�
 
 ## Sao lưu khi máy chủ đang chạy
 
-[Quy trình sao lưu và phục hồi thử](docs/backup.md) dùng `python -m pyredisearch.backup create` để lấy ảnh từ node chính trên loopback. Công cụ thử đọc lại dữ liệu và dựng chỉ mục trước khi tạo tên đích. Dùng `check --sha256` để xác minh một bản sao mà không sửa tệp. Cần tên đích mới trong thư mục có sẵn.
+[Quy trình sao lưu và phục hồi thử](docs/backup.md) dùng `python -m pyredisearch.backup create` để lấy ảnh từ node chính trên loopback. Công cụ thử đọc lại dữ liệu và dựng chỉ mục trước khi tạo tên đích. Dùng `check --sha256` để xác minh một bản sao mà không sửa tệp. Dùng `restore nguồn đích --sha256 mã` để tạo AOF độc lập và kiểm tra lại trước khi khởi động. Cần tên đích mới trong thư mục có sẵn.
 
 ## Bằng chứng kiểm thử
 

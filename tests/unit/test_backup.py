@@ -135,3 +135,50 @@ def test_check_detects_a_file_changing_during_replay(tmp_path: Path, append: boo
     with Changing(io.FileIO(path, "r")) as stream:
         with pytest.raises(ValueError, match="changed"):
             backup.check(stream, 1024, None)
+
+
+def test_restore_keeps_a_concurrently_created_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source, path = tmp_path / "source", tmp_path / "copy"
+    source.write_bytes(IMAGE)
+    original = os.link
+
+    def race(temp: str, dest: Path) -> None:
+        dest.write_bytes(b"keep")
+        original(temp, dest)
+
+    monkeypatch.setattr(os, "link", race)
+    with pytest.raises(FileExistsError):
+        backup.restore(source, path, 1024)
+    assert path.read_bytes() == b"keep" and source.read_bytes() == IMAGE
+    assert set(tmp_path.iterdir()) == {path, source}
+
+
+def test_restore_checks_destination_even_without_external_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source, path = tmp_path / "source", tmp_path / "copy"
+    source.write_bytes(IMAGE)
+
+    def damage(stream: BinaryIO) -> None:
+        stream.seek(0)
+        stream.write(MAGIC + encode(((b"key", Value(b"x")),)))
+        stream.flush()
+
+    monkeypatch.setattr(backup, "sync", damage)
+    with pytest.raises(ValueError, match="digest mismatch"):
+        backup.restore(source, path, 1024)
+    assert list(tmp_path.iterdir()) == [source] and source.read_bytes() == IMAGE
+
+
+def test_restore_rejects_fifo_and_dangling_destination(tmp_path: Path) -> None:
+    source, path = tmp_path / "source", tmp_path / "copy"
+    os.mkfifo(source)
+    with pytest.raises(OSError, match="regular"):
+        backup.restore(source, path, 1024)
+    assert list(tmp_path.iterdir()) == [source]
+    path.symlink_to(tmp_path / "missing")
+    with pytest.raises(FileExistsError):
+        backup.restore(source, path, 1024)
+    assert path.is_symlink()

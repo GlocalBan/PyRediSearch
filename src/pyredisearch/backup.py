@@ -1,4 +1,4 @@
-"""Take a live loopback snapshot or verify an existing AOF without repairing it."""
+"""Create, verify or restore a snapshot without modifying the source."""
 
 import argparse
 import asyncio
@@ -7,7 +7,10 @@ import io
 import json
 import os
 import ssl
+import stat
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import BinaryIO
 
@@ -80,6 +83,52 @@ def check(stream: BinaryIO, budget: int, expected: str | None) -> dict[str, int 
     }
 
 
+@contextmanager
+def _new_image(path: Path) -> Iterator[BinaryIO]:
+    """Only publish a closed, verified file. Never replace an existing name."""
+    if os.path.lexists(path):
+        raise FileExistsError("File exists")
+    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".pyraof-")
+    try:
+        with os.fdopen(fd, "w+b") as stream:
+            yield stream
+        os.link(temp, path)
+    finally:
+        os.unlink(temp)
+    sync_directory(path)
+
+
+def _open_input(name: str, flags: int) -> int:
+    fd = os.open(name, flags | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("expected a regular backup file")
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def restore(
+    source: Path, path: Path, budget: int, expected: str | None = None
+) -> dict[str, int | str]:
+    with _new_image(path) as stream:
+        checksum = hashlib.sha256()
+        with open(source, "rb", opener=_open_input) as original:
+            before = _version(original)
+            while data := original.read(1 << 20):
+                checksum.update(data)
+                stream.write(data)
+            if before != _version(original) or (before and before[0] != stream.tell()):
+                raise ValueError("backup changed during restore")
+        digest = checksum.hexdigest()
+        if expected is not None and digest != expected.lower():
+            raise ValueError("SHA-256 digest mismatch")
+        sync(stream)
+        report = check(stream, budget, digest)
+    return report
+
+
 def create(
     path: Path,
     port: int,
@@ -88,19 +137,10 @@ def create(
     *,
     tls: ssl.SSLContext | None = None,
 ) -> dict[str, int | str]:
-    if os.path.lexists(path):
-        raise FileExistsError("File exists")
-    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".pyraof-")
-    try:
-        with os.fdopen(fd, "w+b") as stream:
-            offset, expected = asyncio.run(download(stream, port, budget, token, tls=tls))
-            sync(stream)
-            report = check(stream, budget, expected)
-        # A concurrent creator must win even if it appeared during verification.
-        os.link(temp, path)
-    finally:
-        os.unlink(temp)
-    sync_directory(path)
+    with _new_image(path) as stream:
+        offset, expected = asyncio.run(download(stream, port, budget, token, tls=tls))
+        sync(stream)
+        report = check(stream, budget, expected)
     return {**report, "offset": offset}
 
 
@@ -112,8 +152,11 @@ def main() -> None:
     save.add_argument("--token-file", type=Path, help="Private replica token file")
     save.add_argument("--tls-ca", type=Path, help="Verify the TLS server against this CA file")
     verify = commands.add_parser("check", help="read-only replay and digest check")
-    verify.add_argument("--sha256", help="expected SHA-256 from the original create report")
-    for cmd in (save, verify):
+    load = commands.add_parser("restore", help="restore a verified snapshot into a new AOF")
+    load.add_argument("source", type=Path)
+    for cmd in (verify, load):
+        cmd.add_argument("--sha256", help="expected SHA-256 from the original create report")
+    for cmd in (save, verify, load):
         cmd.add_argument("path", type=Path)
         cmd.add_argument("--maxmemory", type=int, default=256 << 20)
     args = parser.parse_args()
@@ -126,8 +169,10 @@ def main() -> None:
             token = read_token(args.token_file) if args.token_file else None
             tls = client_tls(args.tls_ca) if args.tls_ca else None
             result = create(args.path, args.port, args.maxmemory, token, tls=tls)
+        elif args.action == "restore":
+            result = restore(args.source, args.path, args.maxmemory, args.sha256)
         else:
-            with args.path.open("rb") as stream:
+            with open(args.path, "rb", opener=_open_input) as stream:
                 result = check(stream, args.maxmemory, args.sha256)
     except (OSError, EOFError, ValueError) as exc:
         parser.exit(1, f"backup failed: {exc}\n")
