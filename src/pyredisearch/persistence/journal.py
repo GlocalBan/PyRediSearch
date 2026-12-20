@@ -196,6 +196,13 @@ class Journal:
             if self.rewrite:
                 await self.rewrite
             if self.dirty and not self.failed and self.policy != "no":
-                await asyncio.to_thread(self.disk.append, [], True)
+                # Use the same path and length checks as the idle sync.
+                try:
+                    await asyncio.to_thread(self._append, [], True, self.end, 0, None)
+                except OSError:
+                    self.failed = True
+                    raise
+                self.dirty = False
+                self.syncs += 1
         finally:
             await asyncio.to_thread(self.disk.close)

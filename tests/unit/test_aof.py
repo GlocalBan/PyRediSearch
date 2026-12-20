@@ -737,3 +737,60 @@ def test_expired_documents_reuse_only_verified_bytes_within_one_replay(
         assert calls == [body, invalid]
         calls.clear()
         assert path.read_bytes() == MAGIC + frames + bad
+
+
+@pytest.mark.parametrize("when", ["before", "during"])
+async def test_final_everysec_sync_reports_a_detached_journal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, when: str
+) -> None:
+    path = tmp_path / "log"
+    log = Journal(path, "everysec")
+    await log.start(Store())
+    log.last_sync = float("inf")
+    frame = log.submit(((b"ack", Value(b"kept")),))
+    assert await log.barrier() and log.dirty
+    detached = tmp_path / "detached"
+
+    def detach() -> None:
+        path.rename(detached)
+        path.write_bytes(MAGIC)
+
+    if when == "before":
+        detach()
+    else:
+        append = log.disk.append
+
+        def swap(frames: Iterable[bytes], durable: bool) -> None:
+            append(frames, durable)
+            detach()
+
+        monkeypatch.setattr(log.disk, "append", swap)
+
+    with pytest.raises(OSError, match="journal path"):
+        await log.close()
+    assert log.failed and log.disk.file.closed and log.disk.lock.closed
+    assert path.read_bytes() == MAGIC and detached.read_bytes() == MAGIC + frame
+
+
+@pytest.mark.parametrize("failure", [True, False])
+async def test_final_everysec_sync_only_counts_success(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: bool
+) -> None:
+    log = Journal(tmp_path / "log", "everysec")
+    await log.start(Store())
+    log.last_sync = float("inf")
+    log.submit(((b"last", Value(b"value")),))
+    assert await log.barrier() and log.dirty
+    if failure:
+
+        def fail(stream: BinaryIO) -> None:
+            raise OSError("sync failed")
+
+        monkeypatch.setattr("pyredisearch.persistence.disk.sync", fail)
+        with pytest.raises(OSError, match="sync failed"):
+            await log.close()
+    else:
+        await log.close()
+    assert log.failed == log.dirty == failure
+    assert log.syncs == int(not failure)
+    assert log.disk.file.closed and log.disk.lock.closed
