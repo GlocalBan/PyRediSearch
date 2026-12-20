@@ -85,7 +85,19 @@ def trie_memory() -> None:
         print(f"terms={len(words)} shared={shared} trie_bytes={retained} peak_bytes={peak}")
 
 
+def frame_memory() -> None:
+    effects = ((b"key", Value(b"x" * MAX_BULK)),)
+    tracemalloc.start()
+    try:
+        frame = encode(effects)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    print(f"single_value_bytes={MAX_BULK} frame_bytes={len(frame)} peak_bytes={peak}")
+
+
 def main() -> None:
+    frame_memory()
     trie_memory()
     asyncio.run(interrupted_snapshots())
     s = Store()

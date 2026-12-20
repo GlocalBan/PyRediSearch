@@ -18,6 +18,19 @@ class CorruptLog(ValueError):
 
 
 def encode(effects: Effects) -> bytes:
+    # Snapshot rows and most writes carry one value. Checksum the immutable
+    # body in place, then copy it only once into the final wire frame.
+    if len(effects) == 1:
+        key, value = effects[0]
+        if value is not None:
+            data = value.data
+            prefix = OP.pack(2 if value.doc else 1, len(key), len(data), value.until) + key
+            n = len(prefix) + len(data)
+            if n > MAX_RECORD:
+                raise ValueError("invalid record size")
+            crc = zlib.crc32(data, zlib.crc32(prefix))
+            return b"".join((HEADER.pack(n, n ^ MASK, crc), prefix, data))
+
     out = bytearray()
     for key, value in effects:
         if value is None:

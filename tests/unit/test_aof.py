@@ -611,3 +611,28 @@ def test_rewrite_does_not_replace_a_different_journal(tmp_path: Path) -> None:
         assert path.stat().st_ino == inode
     finally:
         disk.close()
+
+
+@pytest.mark.parametrize("doc,size", [(False, 0), (False, 1 << 20), (True, 65536)])
+def test_single_value_frame_matches_v1_without_staging_the_body(
+    doc: bool, size: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from pyredisearch.persistence.codec import HEADER, MASK, OP
+
+    key = b"\x00" * 1024
+    body = b"x" * size
+    value = Value(body, doc, 123456789)
+    payload = OP.pack(2 if doc else 1, len(key), size, value.until) + key + body
+    expected = HEADER.pack(len(payload), len(payload) ^ MASK, zlib.crc32(payload)) + payload
+    checksum = zlib.crc32
+    seen_body = False
+
+    def observe(data: bytes, crc: int = 0) -> int:
+        nonlocal seen_body
+        if data is body:
+            seen_body = True
+        return checksum(data, crc)
+
+    monkeypatch.setattr(zlib, "crc32", observe)
+    assert encode(((key, value),)) == expected
+    assert seen_body
