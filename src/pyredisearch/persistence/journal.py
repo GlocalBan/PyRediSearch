@@ -140,13 +140,20 @@ class Journal:
         return batch
 
     def _append(
-        self, batch: list[bytes], durable: bool, position: int, delta: RewriteDelta | None
+        self,
+        batch: list[bytes],
+        durable: bool,
+        position: int,
+        count: int,
+        delta: RewriteDelta | None,
     ) -> None:
         # Accumulate from immutable input in the I/O worker. The install reads
         # the checksum under the same lock, never including pending writes.
         if delta is not None:
             delta.include(position, batch)
+        self.disk.check_end(position)
         self.disk.append(batch, durable)
+        self.disk.check_end(position + count)
 
     async def _write(self) -> None:
         while True:
@@ -162,7 +169,9 @@ class Journal:
                         self.policy == "everysec" and monotonic() >= self.last_sync + 1
                     )
                     try:
-                        await asyncio.to_thread(self._append, batch, durable, self.end, self.delta)
+                        await asyncio.to_thread(
+                            self._append, batch, durable, self.end, count, self.delta
+                        )
                         self.end += count
                         self.dirty = not durable
                         if durable:

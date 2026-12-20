@@ -137,6 +137,7 @@ def replay(
 class Disk:
     file: BinaryIO
     lock: BinaryIO
+    identity: os.stat_result
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -156,6 +157,7 @@ class Disk:
                 self.path, "r+b", opener=lambda name, flags: _private(name, flags | os.O_CREAT)
             )
             try:
+                self.identity = os.fstat(self.file.fileno())
                 if not self.file.seek(0, os.SEEK_END):
                     self.file.write(MAGIC)
                     sync(self.file)
@@ -168,6 +170,16 @@ class Disk:
         except BaseException:
             self.lock.close()
             raise
+
+    def check_end(self, expected: int) -> None:
+        # fsync can succeed on an unlinked file. Check the published name too.
+        current = self.path.lstat()
+        if (
+            not os.path.samestat(current, self.identity)
+            or current.st_nlink != 1
+            or current.st_size != expected
+        ):
+            raise OSError("journal path or length changed")
 
     def append(self, frames: Iterable[bytes], durable: bool) -> None:
         self.file.writelines(frames)
@@ -212,12 +224,14 @@ class Disk:
             if checksum != delta_crc:
                 raise OSError("source delta differs from submitted frames")
 
+            self.check_end(journal_end)
             os.replace(self.tmp, self.path)
         except BaseException:
             replacement.close()
             self.file.seek(0, os.SEEK_END)
             raise
         old, self.file = self.file, replacement
+        self.identity = current
         old.close()
         sync_directory(self.path)
         return end

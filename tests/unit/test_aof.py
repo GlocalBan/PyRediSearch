@@ -594,3 +594,20 @@ def test_reserved_journal_name_rejected_before_cleanup(tmp_path: Path, name: str
     with pytest.raises(ValueError, match="reserved"):
         Disk(path).open(Store())
     assert list(tmp_path.iterdir()) == [sibling]
+
+
+def test_rewrite_does_not_replace_a_different_journal(tmp_path: Path) -> None:
+    path = tmp_path / "live"
+    disk = Disk(path)
+    end = disk.open(Store())
+    try:
+        write_snapshot(disk.tmp, ())
+        verified = verify_snapshot(disk.tmp, ())
+        path.rename(tmp_path / "moved")
+        path.write_bytes(MAGIC)
+        inode = path.stat().st_ino
+        with pytest.raises(OSError, match="journal path"):
+            disk.install(end, verified, end, 0)
+        assert path.stat().st_ino == inode
+    finally:
+        disk.close()

@@ -529,3 +529,46 @@ async def test_failed_write_discards_all_large_reply_segments(
         writer.close()
         await writer.wait_closed()
         await server.close()
+
+
+@pytest.mark.parametrize("fault", ["truncate", "replace", "unlink", "extend", "short"])
+async def test_changed_journal_cannot_ack_a_new_batch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    path = tmp_path / "live"
+    log = Journal(path, "always")
+    server = Server(Database(journal=log))
+    port = await server.start()
+    try:
+        async with Redis(host="127.0.0.1", port=port, protocol=2, socket_timeout=3) as client:
+            assert await client.set("first", "safe")
+            original = path.read_bytes()
+            if fault == "truncate":
+                path.write_bytes(MAGIC)
+            elif fault == "replace":
+                path.rename(tmp_path / "old")
+                path.write_bytes(original)
+            elif fault == "unlink":
+                path.unlink()
+            elif fault == "extend":
+                with path.open("ab") as stream:
+                    stream.write(b"unexpected")
+            else:
+                append = log.disk.append
+
+                def short(frames: Iterable[bytes], durable: bool) -> None:
+                    append([b"".join(frames)[:-1]], durable)
+
+                monkeypatch.setattr(log.disk, "append", short)
+            before = path.read_bytes() if path.exists() else None
+            with pytest.raises(ResponseError, match="MISCONF"):
+                await client.set("second", "lost")
+            assert log.failed
+            if fault != "short":
+                assert (path.read_bytes() if path.exists() else None) == before
+            with pytest.raises(ResponseError, match="MISCONF"):
+                await client.get("second")
+            ping: Callable[..., Awaitable[bool]] = client.execute_command
+            assert await ping("PING")
+    finally:
+        await server.close()

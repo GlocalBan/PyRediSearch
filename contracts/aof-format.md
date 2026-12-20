@@ -20,6 +20,8 @@ Tệp riêng của PyRediSearch trên Linux/POSIX, chỉ một writer. Header t�
 
 Worker tuần tự nhận hiệu ứng bất biến. Giới hạn cả số frame và byte chờ. Không bỏ lệnh khi đầy hàng. Lệnh đọc phụ thuộc trạng thái chưa xác nhận đợi cùng mốc ghi. Nếu I/O ghi thất bại, khóa truy cập trạng thái, báo MISCONF và yêu cầu khởi động lại từ log đã kiểm tra. Không suy ra lệnh chưa có ACK chắc chắn thất bại. Một retry có thể gặp lệnh đã được lưu.
 
+Trước và sau mỗi lô ghi, worker kiểm tra tên nhật ký vẫn trỏ tới đúng thiết bị và inode, có một liên kết và kích thước đúng theo tổng số byte đã gửi. Kiểm tra lại trước khi thay tệp trong quá trình thu gọn. Nếu bị đổi tên, thay thế, cắt ngắn hoặc ghi thiếu khi kiểm tra, máy chủ chuyển sang MISCONF. Các phép kiểm tra metadata không phát hiện mọi sửa đổi cùng kích thước hay ngăn thao tác bên ngoài giữa hai lần kiểm tra. Vẫn cần thư mục riêng và một writer.
+
 Nếu nhật ký chính lỗi trong lúc ghi ảnh chụp, hủy bước thay tệp. Không gửi phần ghi lỗi tới bản sao. Mỗi lệnh trong lô còn đợi ghi nhận một phản hồi lỗi theo [hợp đồng RESP2](resp2-protocol.md). Khi phục hồi, một frame EXEC bị cắt mất phần cuối phải bị loại toàn bộ. Frame đủ và hợp lệ có thể được áp dụng trọn vẹn dù lần đồng bộ báo lỗi.
 
 ## Replay và rewrite
