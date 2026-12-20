@@ -236,3 +236,14 @@ So với b8ff977, bộ phân tích đọc trực tiếp độ dài một chữ s
 | 16 | 97.814 | 104.936 | 11,263 | 10,697 | 18,508 | 17,490 |
 
 Máy dùng chung có biến động. Trong lần đo ban đầu chạy riêng từng phiên bản ba lượt với 1.024 lệnh mỗi client, p95 pipeline 4 tăng từ 3,663 lên 3,978 ms. Cần đo lại trên tải thực tế trước khi chọn độ sâu pipeline.
+
+### Bộ nhớ cây tiền tố
+
+Chạy `python -m benchmarks.memory` trên Python 3.13.5. Tạo sẵn 40.000 từ trước khi bật tracemalloc vì bảng posting đã giữ các chuỗi này. Đo phần cấp phát còn sống ngay sau khi chèn, rồi kiểm tra thứ tự toàn bộ từ và xóa hết. Mốc so sánh là 0989368 với cùng dữ liệu và phép đo, dùng `trie.words("")` để duyệt cây cũ.
+
+| Bộ từ | Trước (byte) | Sau (byte) | Giảm |
+|---|---:|---:|---:|
+| `tìmkiếm` nối số từ 0 đến 39.999 | 5.313.916 | 3.328.768 | 37,4% |
+| 16 chữ cái ASCII ngẫu nhiên, seed 1234 | 119.681.728 | 6.626.818 | 94,5% |
+
+Cây nén giữ một nút tại điểm phân nhánh hoặc nơi kết thúc từ. Nút lá chỉ tạo bảng con khi được mở rộng. Mức giảm phụ thuộc độ dài và mức dùng chung tiền tố. Các số này chỉ tính phần cây, chưa gồm tài liệu, danh sách posting và bộ nhớ khác của tiến trình. Cách tính maxmemory không đổi.

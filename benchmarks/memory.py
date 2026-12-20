@@ -2,6 +2,8 @@
 
 import asyncio
 import gc
+import random
+import string
 import tracemalloc
 from statistics import median
 from time import perf_counter_ns
@@ -9,6 +11,7 @@ from time import perf_counter_ns
 from pyredisearch.persistence.codec import encode
 from pyredisearch.protocol.resp import MAX_BULK
 from pyredisearch.protocol.sync import OFFSET, manifest
+from pyredisearch.search.index import Trie
 from pyredisearch.server.commands import Database
 from pyredisearch.storage.store import Store, Value
 
@@ -58,7 +61,32 @@ async def interrupted_snapshots() -> None:
         tracemalloc.stop()
 
 
+def trie_memory() -> None:
+    rng = random.Random(1234)
+    for shared in (True, False):
+        # The index already owns each term. Trace only additional trie allocations.
+        words = [
+            f"tìmkiếm{i}" if shared else "".join(rng.choices(string.ascii_lowercase, k=16))
+            for i in range(40_000)
+        ]
+        gc.collect()
+        tracemalloc.start()
+        try:
+            trie = Trie()
+            for word in words:
+                trie.insert(word)
+            retained, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        assert list(trie.words()) == sorted(words)
+        for word in words:
+            trie.remove(word)
+        assert not trie.children
+        print(f"terms={len(words)} shared={shared} trie_bytes={retained} peak_bytes={peak}")
+
+
 def main() -> None:
+    trie_memory()
     asyncio.run(interrupted_snapshots())
     s = Store()
     tracemalloc.start()

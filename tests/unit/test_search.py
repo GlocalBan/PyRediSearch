@@ -121,7 +121,7 @@ def test_index_invariants(ops: list[tuple[int, str]]) -> None:
         live = {key: v.data.decode().split() for key, v in s.items() if v.doc}
         assert s.index.docs.keys() == live.keys()
         words = {w for row in live.values() for w in row}
-        assert words == s.index.postings.keys() == set(s.index.trie.words(""))
+        assert words == s.index.postings.keys() == set(s.index.trie.words())
         assert s.index.total == sum(map(len, live.values()))
         for word in words:
             assert s.index.postings[word] == {
@@ -429,3 +429,34 @@ def test_large_single_term_pages_match_full_bm25_after_folding_and_updates(
         total, hits = idx.search(b"ma", start, 10, noaccents=True)
         assert total == df
         assert hits == [(key, -score) for score, key in expected[start : start + 10]]
+
+
+def test_compact_prefixes_split_and_merge_on_term_removal() -> None:
+    s = Store()
+    trie = s.index.trie
+    s.put(b"long", doc("điệnthoại"))
+    s.put(b"branch", doc("điệntrở"))
+    s.put(b"prefix", doc("điện"))
+    assert trie.suggest("điệ".encode(), 3) == [
+        word.encode() for word in ("điện", "điệnthoại", "điệntrở")
+    ]
+    assert s.index.search(b"dien", noaccents=True)[0] == 1
+    s.delete(b"prefix")
+    assert s.index.search(b"dien", noaccents=True) == (0, [])
+    assert trie.suggest(b"dient", 3, noaccents=True) == [
+        word.encode() for word in ("điệnthoại", "điệntrở")
+    ]
+    s.delete(b"branch")
+    assert trie.children and trie.children["đ"].children is None
+    assert trie.suggest(b"dienth", 1, noaccents=True) == ["điệnthoại".encode()]
+    assert trie.suggest(b"dientr", 1, noaccents=True) == []
+    s.delete(b"long")
+    assert not trie.children
+
+
+def test_compressed_path_still_charges_each_matched_character() -> None:
+    trie = index.Trie()
+    trie.insert("điệnthoại")
+    assert trie.variants("dienx", 4) == ([], 0)
+    with pytest.raises(SearchError, match="too broad"):
+        trie.variants("dient", 4)

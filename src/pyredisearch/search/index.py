@@ -45,52 +45,89 @@ class SearchWork:
 
 
 class Trie:
-    __slots__ = ("children", "terminal")
+    """Radix tree. Only branch points and complete words need nodes."""
 
-    def __init__(self) -> None:
-        self.children: dict[str, Trie] = {}
-        self.terminal = False
+    __slots__ = ("children", "prefix", "terminal")
+
+    def __init__(self, prefix: str = "", *, terminal: bool = False) -> None:
+        self.children: dict[str, Trie] | None = None
+        self.prefix = prefix
+        self.terminal = terminal
 
     def insert(self, word: str) -> None:
         node = self
-        for char in word:
-            if char not in node.children:
-                node.children[char] = Trie()
-            node = node.children[char]
+        while len(node.prefix) < len(word):
+            start = len(node.prefix)
+            char = word[start]
+            children = node.children
+            if children is None:
+                children = node.children = {}
+            child = children.get(char)
+            if child is None:
+                children[char] = Trie(word, terminal=True)
+                return
+            if word.startswith(child.prefix):
+                node = child
+                continue
+            # Split at the first differing character or the end of a new prefix.
+            end = start + 1
+            while end < len(word) and word[end] == child.prefix[end]:
+                end += 1
+            branch = Trie(word[:end])
+            branch.children = {child.prefix[end]: child}
+            children[char] = branch
+            node = branch
         node.terminal = True
 
     def remove(self, word: str) -> None:
         node = self
         path: list[tuple[Trie, str]] = []
-        for char in word:
+        while len(node.prefix) < len(word):
+            char = word[len(node.prefix)]
             path.append((node, char))
+            assert node.children
             node = node.children[char]
+        assert node.prefix == word and node.terminal
         node.terminal = False
         for parent, char in reversed(path):
-            if node.children or node.terminal:
+            assert parent.children
+            if node.terminal or (node.children and len(node.children) > 1):
+                break
+            if node.children:
+                parent.children[char] = next(iter(node.children.values()))
                 break
             del parent.children[char]
+            if not parent.children:
+                parent.children = None
             node = parent
 
-    def words(self, prefix: str) -> Iterator[str]:
+    def words(self) -> Iterator[str]:
         if self.terminal:
-            yield prefix
+            yield self.prefix
+        if not self.children:
+            return
         for char in sorted(self.children):
-            yield from self.children[char].words(prefix + char)
+            yield from self.children[char].words()
 
-    def variants(self, word: str, visits: int) -> tuple[list[tuple["Trie", str]], int]:
-        # Explore only live prefixes, sharing the budget across all query terms.
-        level: list[tuple[Trie, str]] = [(self, "")]
-        for char in word:
+    def variants(self, word: str, visits: int) -> tuple[list["Trie"], int]:
+        # Charge each matched character, including partial compressed edges.
+        level = [self]
+        for pos, char in enumerate(word):
             children = []
-            for node, prefix in level:
-                for candidate in VARIANTS.get(char, char):
-                    child = node.children.get(candidate)
-                    if child is not None:
+            choices = VARIANTS.get(char, char)
+            for node in level:
+                if pos < len(node.prefix):
+                    if node.prefix[pos] in choices:
+                        children.append(node)
                         visits -= 1
-                        if visits < 0:
-                            raise SearchError(TOO_BROAD)
-                        children.append((child, prefix + candidate))
+                elif node.children:
+                    for candidate in choices:
+                        child = node.children.get(candidate)
+                        if child is not None:
+                            children.append(child)
+                            visits -= 1
+                if visits < 0:
+                    raise SearchError(TOO_BROAD)
             level = children
             if not level:
                 break
@@ -102,18 +139,22 @@ class Trie:
         prefix = term(text(raw))
         if noaccents:
             roots, _ = self.variants(prefix.translate(FOLD), MAX_VISITS)
-            # Equal-length prefixes give disjoint, contiguous ranges of sorted words.
-            roots.sort(key=lambda item: item[1])
+            roots.sort(key=lambda node: node.prefix)
         else:
             node = self
-            for char in prefix:
-                if char not in node.children:
+            while len(node.prefix) < len(prefix):
+                if not node.children:
                     return []
-                node = node.children[char]
-            roots = [(node, prefix)]
+                child = node.children.get(prefix[len(node.prefix)])
+                if child is None:
+                    return []
+                node = child
+            if not node.prefix.startswith(prefix):
+                return []
+            roots = [node]
         result = []
-        for node, spelling in roots:
-            for word in node.words(spelling):
+        for node in roots:
+            for word in node.words():
                 result.append(word.encode())
                 if len(result) == count:
                     return result
@@ -153,7 +194,11 @@ class Index:
         visits, remaining = MAX_VISITS, MAX_MERGE
         for word in sorted(words):
             level, visits = self.trie.variants(word, visits)
-            variants = [self.postings[key] for node, key in level if node.terminal]
+            variants = [
+                self.postings[node.prefix]
+                for node in level
+                if node.terminal and len(node.prefix) == len(word)
+            ]
             if len(variants) == 1:
                 result[word] = variants[0]
             elif variants:

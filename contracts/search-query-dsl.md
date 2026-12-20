@@ -27,7 +27,7 @@ Sau NFC và casefold, các nhóm nguyên âm tiếng Việt có cùng chữ cái
 
 Với `FT.SUGGEST`, đặt `NOACCENTS` sau tiền tố và trước số lượng. Ví dụ `FT.SUGGEST "di" NOACCENTS 5` có thể trả về cả “di” và “điện”. Chỉ đối chiếu tiền tố theo dạng không dấu. Trả về mỗi cách viết đã chuẩn hóa một lần, giữ dấu, sắp tăng theo mã Unicode rồi lấy tối đa số lượng yêu cầu. Giới hạn mở rộng 4.096 cạnh áp dụng cho toàn bộ tiền tố trước khi trả gợi ý. Không cộng tần suất hay xếp hạng theo độ phổ biến.
 
-Máy chủ chỉ dò những nhánh có sẵn trong trie. Mỗi truy vấn cho phép tối đa 4.096 lượt đi qua cạnh khớp, tổng cộng 262.144 cặp từ và ID đầu vào cho các nhóm cần gộp nhiều cách viết. Nhóm chỉ có một cách viết dùng trực tiếp danh sách sẵn có. Vượt một trong hai giới hạn trả `-ERR accent expansion too broad`, không trả kết quả một phần.
+Cây tiền tố nén các đoạn không phân nhánh và không chứa điểm kết thúc từ. Tiền tố gợi ý có thể dừng giữa đoạn, còn từ dùng để tìm kiếm phải khớp trọn vẹn. Máy chủ chỉ dò những nhánh có sẵn và tính mỗi ký tự khớp là một cạnh, kể cả giữa đoạn nén. Mỗi truy vấn cho phép tối đa 4.096 lượt đi qua cạnh khớp, tổng cộng 262.144 cặp từ và ID đầu vào cho các nhóm cần gộp nhiều cách viết. Nhóm chỉ có một cách viết dùng trực tiếp danh sách sẵn có. Vượt một trong hai giới hạn trả `-ERR accent expansion too broad`, không trả kết quả một phần.
 
 ## Xếp hạng
 
