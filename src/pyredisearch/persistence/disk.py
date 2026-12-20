@@ -17,6 +17,11 @@ from pyredisearch.storage.store import Store, Value
 type Snapshot = tuple[tuple[bytes, Value], ...]
 
 
+def validate_destination(path: Path) -> None:
+    if path.name.endswith((".lock", ".rewrite")):
+        raise ValueError("reserved AOF lock or rewrite filename")
+
+
 def sync_directory(path: Path) -> None:
     fd = os.open(path.parent, os.O_DIRECTORY | os.O_RDONLY)
     try:
@@ -138,6 +143,7 @@ class Disk:
         self.tmp = path.with_name(path.name + ".rewrite")
 
     def open(self, store: Store) -> int:
+        validate_destination(self.path)
         if not self.path.exists():
             _ensure_directory(self.path.parent)
         lock = self.path.with_name(self.path.name + ".lock")

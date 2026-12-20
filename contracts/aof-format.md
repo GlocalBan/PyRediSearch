@@ -26,7 +26,9 @@ Nếu nhật ký chính lỗi trong lúc ghi ảnh chụp, hủy bước thay t�
 
 Dùng thư mục dữ liệu riêng chỉ người vận hành và tiến trình máy chủ được ghi. Trên Linux, máy chủ tạo thư mục mới với quyền tối đa `0700`, AOF, khóa `.lock` và bản ghi tạm `.rewrite` tối đa `0600`. Tệp được mở phải là tệp thường, chỉ có một liên kết cứng và không phải liên kết tượng trưng ở thành phần cuối. Máy chủ không tự đổi quyền đường dẫn cũ. Khi thu gọn thành công, tệp mới thay thế tệp cũ với quyền riêng. Giả định các thư mục cha đáng tin cậy, không bị thay đổi giữa các thao tác.
 
-Tên `.lock` và `.rewrite` nối sau tên AOF dành riêng cho máy chủ. Khi đã giữ khóa lúc khởi động, máy chủ dọn `.rewrite` còn sót. Mỗi lần thu gọn tạo tệp tạm độc quyền, không ghi đè tệp đã xuất hiện trong lúc chạy. Nếu ghi bản tạm thất bại, máy chủ dọn bản vừa tạo để có thể thử lại.
+Tên `.lock` và `.rewrite` nối sau tên AOF dành riêng cho máy chủ. Máy chủ và các lệnh tạo, phục hồi bản sao từ chối tên đích kết thúc bằng hai hậu tố này. Nếu đã dùng tên như vậy, hãy phục hồi sang tên mới trước khi mở nhật ký chính để tránh mất tệp khi dọn bản tạm. Lệnh kiểm tra và phục hồi vẫn đọc được tệp nguồn có tên cũ.
+
+Khi đã giữ khóa lúc khởi động, máy chủ dọn `.rewrite` còn sót. Mỗi lần thu gọn tạo tệp tạm độc quyền, không ghi đè tệp đã xuất hiện trong lúc chạy. Nếu ghi bản tạm thất bại, máy chủ dọn bản vừa tạo để có thể thử lại.
 
 Khi chưa có AOF, worker tạo từng cấp thư mục từ trên xuống và gọi `fsync` trên thư mục cha sau mỗi `mkdir`, trước khi tạo cấp tiếp theo. Worker cũng đồng bộ tên thư mục sâu nhất đã tồn tại vì lần khởi động trước có thể dừng ngay sau `mkdir`. Nếu đồng bộ lỗi, dừng trước khi tạo nhật ký. Cần quyền mở các thư mục cha này để đọc. Giả định thư mục làm việc, thư mục gốc và phần đường dẫn do người vận hành chuẩn bị đã bền vững.
 

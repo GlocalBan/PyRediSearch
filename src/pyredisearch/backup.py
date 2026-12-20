@@ -16,7 +16,7 @@ from typing import BinaryIO
 
 from pyredisearch.access import read_token
 from pyredisearch.persistence.codec import MAGIC, encode
-from pyredisearch.persistence.disk import replay, sync, sync_directory
+from pyredisearch.persistence.disk import replay, sync, sync_directory, validate_destination
 from pyredisearch.protocol.sync import read_manifest, read_snapshot, request_sync
 from pyredisearch.storage.store import Store
 from pyredisearch.transport import client_tls
@@ -86,6 +86,7 @@ def check(stream: BinaryIO, budget: int, expected: str | None) -> dict[str, int 
 @contextmanager
 def _new_image(path: Path) -> Iterator[BinaryIO]:
     """Only publish a closed, verified file. Never replace an existing name."""
+    validate_destination(path)
     if os.path.lexists(path):
         raise FileExistsError("File exists")
     fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".pyraof-")

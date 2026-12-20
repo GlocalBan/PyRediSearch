@@ -182,3 +182,21 @@ def test_restore_rejects_fifo_and_dangling_destination(tmp_path: Path) -> None:
     with pytest.raises(FileExistsError):
         backup.restore(source, path, 1024)
     assert path.is_symlink()
+
+
+@pytest.mark.parametrize("name", ["db.lock", "db.rewrite", ".rewrite", ".lock"])
+def test_reserved_output_names_preserve_recoverable_input(
+    tmp_path: Path, name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(backup, "download", write_image)
+    path = tmp_path / name
+    source = tmp_path / "saved"
+    source.write_bytes(IMAGE)
+    with pytest.raises(ValueError, match="reserved"):
+        backup.create(path, 1, 1024)
+    with pytest.raises(ValueError, match="reserved"):
+        backup.restore(source, path, 1024)
+    assert list(tmp_path.iterdir()) == [source]
+    source.rename(path)
+    assert backup.restore(path, source, 1024, DIGEST)["keys"] == 1
+    assert source.read_bytes() == path.read_bytes() == IMAGE

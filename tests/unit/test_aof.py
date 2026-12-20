@@ -584,3 +584,13 @@ async def test_delta_verification_spans_blocks_and_excludes_inflight_prefix(
     with path.open("rb") as source:
         assert replay(source, restored, repair=False) == log.end
     assert list(restored.items()) == list(store.items())
+
+
+@pytest.mark.parametrize("name", ["db.lock", "db.rewrite"])
+def test_reserved_journal_name_rejected_before_cleanup(tmp_path: Path, name: str) -> None:
+    path = tmp_path / name
+    sibling = tmp_path / (name + ".rewrite")
+    sibling.write_bytes(b"keep")
+    with pytest.raises(ValueError, match="reserved"):
+        Disk(path).open(Store())
+    assert list(tmp_path.iterdir()) == [sibling]
