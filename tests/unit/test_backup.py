@@ -99,3 +99,39 @@ async def test_invalid_live_snapshot_is_rejected(raw: bytes) -> None:
         port = int(server.sockets[0].getsockname()[1])
         with pytest.raises(ValueError, match="snapshot"):
             await backup.download(io.BytesIO(), port, 1024)
+
+
+def test_check_hashes_exactly_the_replayed_bytes_in_one_pass() -> None:
+    class Counted(io.BytesIO):
+        read_bytes = 0
+
+        def read(self, size: int | None = -1) -> bytes:
+            data = super().read(size)
+            self.read_bytes += len(data)
+            return data
+
+    stream = Counted(IMAGE)
+    assert backup.check(stream, 1024, DIGEST)["keys"] == 1
+    assert stream.read_bytes == len(IMAGE)
+
+
+@pytest.mark.parametrize("append", [True, False])
+def test_check_detects_a_file_changing_during_replay(tmp_path: Path, append: bool) -> None:
+    path = tmp_path / "image"
+    path.write_bytes(IMAGE)
+
+    class Changing(io.BufferedReader):
+        def read(self, size: int | None = -1) -> bytes:
+            chunk = super().read(size)
+            if not chunk:
+                if append:
+                    with path.open("ab") as other:
+                        other.write(encode(((b"later", Value(b"more")),)))
+                else:
+                    path.write_bytes(MAGIC + encode(((b"key", Value(b"x")),)))
+                    os.utime(path, (1, 1))
+            return chunk
+
+    with Changing(io.FileIO(path, "r")) as stream:
+        with pytest.raises(ValueError, match="changed"):
+            backup.check(stream, 1024, None)

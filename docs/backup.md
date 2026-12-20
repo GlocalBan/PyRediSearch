@@ -26,6 +26,8 @@ expected=$(python3.13 -c 'import json, sys; print(json.load(sys.stdin)["sha256"]
 python3.13 -m pyredisearch.backup check "$backup_dir/snapshot.aof" --sha256 "$expected"
 ```
 
+Lệnh `check` tính SHA-256 trên chính các byte đã dùng để dựng dữ liệu và chỉ mục trong một lượt đọc. Công cụ kiểm tra độ dài, mtime và ctime của tệp trước và sau lượt đọc. Nếu phát hiện thay đổi, lệnh dừng và không xuất báo cáo thành công. Dùng bản sao tĩnh vì kiểm tra metadata không khóa tiến trình khác đang ghi.
+
 Khi lệnh kiểm tra thành công, sao chép tệp sang một thư mục mới và dùng cổng chưa có dịch vụ nào lắng nghe. Ví dụ dùng cổng 6381.
 
 ```bash

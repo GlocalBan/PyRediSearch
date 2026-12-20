@@ -6,7 +6,7 @@ import os
 import shutil
 import stat
 import zlib
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import BinaryIO
 
@@ -83,10 +83,20 @@ def verify_snapshot(path: Path, snapshot: Snapshot) -> os.stat_result:
         raise
 
 
-def replay(stream: BinaryIO, store: Store, *, repair: bool = True) -> int:
+def replay(
+    stream: BinaryIO,
+    store: Store,
+    *,
+    repair: bool = True,
+    on_bytes: Callable[[bytes], None] | None = None,
+) -> int:
+    """Pass only the valid prefix to on_bytes, excluding any torn tail."""
     stream.seek(0)
-    if stream.read(len(MAGIC)) != MAGIC:
+    magic = stream.read(len(MAGIC))
+    if magic != MAGIC:
         raise CorruptLog("bad AOF magic or version")
+    if on_bytes is not None:
+        on_bytes(magic)
     while True:
         start = stream.tell()
         raw = stream.read(HEADER.size)
@@ -102,6 +112,10 @@ def replay(stream: BinaryIO, store: Store, *, repair: bool = True) -> int:
             store.apply(decode(payload, crc))
         except SearchError as exc:
             raise CorruptLog(f"invalid document at byte {start}") from exc
+        if on_bytes is not None:
+            on_bytes(raw)
+            on_bytes(payload)
+        del payload
     store.expire_due()
     if store.used > store.budget:
         raise ValueError("recovered data exceed maxmemory")

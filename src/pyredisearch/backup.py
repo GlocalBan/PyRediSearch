@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 import hashlib
+import io
 import json
 import os
 import ssl
@@ -52,13 +53,21 @@ async def download(
         await writer.wait_closed()
 
 
+def _version(stream: BinaryIO) -> tuple[int, int, int] | None:
+    try:
+        info = os.fstat(stream.fileno())
+    except io.UnsupportedOperation:  # In-memory streams have no file metadata.
+        return None
+    return info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 def check(stream: BinaryIO, budget: int, expected: str | None) -> dict[str, int | str]:
     store = Store(budget)
-    length = replay(stream, store, repair=False)
-    stream.seek(0)
+    before = _version(stream)
     checksum = hashlib.sha256()
-    while chunk := stream.read(1 << 20):
-        checksum.update(chunk)
+    length = replay(stream, store, repair=False, on_bytes=checksum.update)
+    if before is not None and (before[0] != length or before != _version(stream)):
+        raise ValueError("backup changed during verification")
     digest = checksum.hexdigest()
     if expected is not None and digest != expected.lower():
         raise ValueError("SHA-256 digest mismatch")
