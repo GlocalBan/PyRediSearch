@@ -56,15 +56,21 @@ class Node:
 
 class Store:
     def __init__(self, budget: int = 256 << 20, clock: Callable[[], int] = now_ms) -> None:
+        self.nodes: dict[bytes, Node] = {}
         self.index = Index()
         self.clock = clock
         self.budget = budget
         self.root = Node(b"", Value(b""), 0)
-        self.nodes: dict[bytes, Node] = {}
         self.timers: list[tuple[int, bytes]] = []
         self.timed = self.used = self.evicted = self.expired = 0
         self.changes: dict[bytes, Value | None] = {}
         self.invalidate: Callable[[bytes], None] = lambda key: None
+
+    def __del__(self) -> None:
+        # Retired or interrupted snapshots can leave a ring of large payloads
+        # until cyclic GC runs. The node table keeps each node alive during unlink.
+        for node in self.nodes.values():
+            node.unlink()
 
     def _remove(self, node: Node, *, track: bool) -> None:
         key = node.key

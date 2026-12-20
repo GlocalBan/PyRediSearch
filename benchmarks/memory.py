@@ -1,10 +1,15 @@
 """Check retained allocations and measure sparse TTL heap rebuilds."""
 
+import asyncio
 import gc
 import tracemalloc
 from statistics import median
 from time import perf_counter_ns
 
+from pyredisearch.persistence.codec import encode
+from pyredisearch.protocol.resp import MAX_BULK
+from pyredisearch.protocol.sync import OFFSET, manifest
+from pyredisearch.server.commands import Database
 from pyredisearch.storage.store import Store, Value
 
 
@@ -26,7 +31,35 @@ def sparse_expiry() -> None:
     print(f"keys=100000 timed=1 rebuilds={len(samples)} median_us={median(samples) / 1000:.2f}")
 
 
+async def interrupted_snapshots() -> None:
+    """Drop the link immediately before the end marker of twelve 4 MiB images."""
+    db = Database()
+    wire = manifest(False, bytes(16), 0, 4) + b"".join(
+        OFFSET.pack(i) + encode(((bytes([i]), Value(b"x" * MAX_BULK)),)) for i in range(1, 5)
+    )
+    gc.collect()
+    tracemalloc.start()
+    try:
+        for _ in range(12):
+            reader = asyncio.StreamReader()
+            reader.feed_data(wire)
+            reader.feed_eof()
+            try:
+                await db.replication._receive(reader)
+            except asyncio.IncompleteReadError:
+                assert not db.store.nodes and not db.replication.online
+            else:
+                raise AssertionError("incomplete snapshot accepted")
+        current, peak = tracemalloc.get_traced_memory()
+        gc.collect()
+        after = tracemalloc.get_traced_memory()[0]
+        print(f"cuts=12 retained_bytes={current} peak_bytes={peak} after_gc_bytes={after}")
+    finally:
+        tracemalloc.stop()
+
+
 def main() -> None:
+    asyncio.run(interrupted_snapshots())
     s = Store()
     tracemalloc.start()
     for cycle in range(4):

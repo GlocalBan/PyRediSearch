@@ -1,3 +1,5 @@
+import gc
+import weakref
 from collections import OrderedDict
 
 import pytest
@@ -88,3 +90,22 @@ def test_replayed_deletions_bound_stale_timers_without_a_timer_tick() -> None:
     store.apply(tuple((key, None) for key in keys[1:]))
     assert store.timed == 1 and len(store.timers) <= 66
     assert store.get(keys[0]) == Value(b"v", until=500)
+
+
+def test_discarded_store_releases_payloads_without_cyclic_collection() -> None:
+    class Tracked(Value):
+        pass
+
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        store = Store()
+        for i in range(4):
+            store.put(bytes([i]), Tracked(b"v"), replay=True)
+        values = [weakref.ref(node.value) for node in store.nodes.values()]
+        assert all(ref() is not None for ref in values)
+        del store
+        assert all(ref() is None for ref in values)
+    finally:
+        if enabled:
+            gc.enable()
