@@ -52,6 +52,17 @@ with Redis(host="127.0.0.1", port=6379, protocol=2) as client:
     print(client.execute_command("FT.SEARCH", "python", "WITHSCORES"))
 ```
 
+## Bộ đếm dùng chung
+
+Mỗi lần tăng hoặc giảm là một thao tác nguyên tử. Ví dụ dưới đây khởi tạo bộ đếm trong 60 giây, sau đó tăng 1 rồi cộng thêm 4. Hai lệnh tăng giữ nguyên thời điểm hết hạn.
+
+```bash
+redis-cli -2 SET requests 0 EX 60
+redis-cli -2 INCR requests
+redis-cli -2 INCRBY requests 4
+redis-cli -2 TTL requests
+```
+
 ## Đọc và ghi nhiều khóa
 
 Trên cơ sở dữ liệu trống, lệnh thứ nhất tạo cả hai khóa. Lệnh thứ hai trả 0 vì `room:1` đã tồn tại, nên `room:3` vẫn trống. MGET trả giá trị đúng thứ tự yêu cầu. MSET cuối cùng thay cả hai giá trị trong một lần ghi.

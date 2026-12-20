@@ -33,6 +33,8 @@ Máy chủ gửi phản hồi đã tách theo khối tối đa 64 KiB, kiểm tr
 | `PING [message]`, `ECHO value`, `QUIT` | `+PONG` hoặc bulk, bulk, `+OK` rồi đóng |
 | `SET key value [NX hoặc XX] [GET] [EX s, PX ms, EXAT s, PXAT ms hoặc KEEPTTL]` | `+OK` nếu ghi, null bulk nếu không đạt điều kiện. Với GET trả về giá trị chuỗi trước lệnh |
 | `GET key` | bulk, `$-1` khi vắng, `-WRONGTYPE` cho document |
+| `INCR key`, `DECR key` | Tăng hoặc giảm 1, trả số nguyên mới |
+| `INCRBY key n`, `DECRBY key n` | Cộng hoặc trừ n, trả số nguyên mới |
 | `MGET key [key …]` | Mảng theo thứ tự yêu cầu. Trả null bulk tại vị trí khóa vắng hoặc tài liệu |
 | `MSET key value [key value …]` | Ghi nguyên tử cả lô, trả `+OK` |
 | `MSETNX key value [key value …]` | Trả 1 nếu tạo cả lô. Trả 0 khi có ít nhất một khóa còn sống |
@@ -54,6 +56,12 @@ Máy chủ gửi phản hồi đã tách theo khối tối đa 64 KiB, kiểm tr
 Lỗi cú pháp hay arity dùng `-ERR`, vượt ngân sách dùng `-OOM`, lỗi journal dùng `-MISCONF`, ghi vào bản sao dùng `-READONLY`. Validation phải xong trước thay đổi có hiệu lực. Lệnh đọc hợp lệ có thể kích hoạt lazy expiry. Lỗi từng lệnh không làm hỏng khung TCP tiếp theo.
 
 Khi ghi AOF thất bại, máy chủ hủy các phản hồi chưa gửi của lô đang đợi ghi và trả một `-MISCONF` cho mỗi request hoàn chỉnh trong lô. Client vẫn đọc được phản hồi tại vị trí `EXEC`. Máy chủ hủy WATCH, giao dịch chờ và đăng ký kênh của phiên khi phát hiện lỗi. Trên cùng kết nối, vẫn có thể xác thực bằng `AUTH`. Sau đó chỉ còn `PING`, `ECHO`, `INFO` và `QUIT` hoạt động. Các lệnh dữ liệu tiếp tục nhận `-MISCONF` tới khi máy chủ khởi động lại. Dùng `INFO` để xem `aof_failed`. Các chỉ số bộ nhớ có thể bao gồm thay đổi chưa ghi bền.
+
+## Bộ đếm nguyên tử
+
+Khóa vắng hoặc hết hạn bắt đầu từ 0. Khóa đang sống giữ nguyên mốc hết hạn. Giá trị hiện tại, toán hạng và kết quả phải nằm trong khoảng số nguyên có dấu 64 bit. Chỉ chấp nhận dạng thập phân chuẩn như `0`, `7`, `-2`. Các dạng `-0`, `01`, `+1`, số có khoảng trắng và chuỗi rỗng trả ERR. DECRBY từ chối toán hạng −2⁶³ vì đổi dấu sẽ vượt giới hạn. Khóa tài liệu trả WRONGTYPE.
+
+Mỗi lệnh đọc, tính và ghi trong cùng lượt event loop. Lỗi kiểu, tràn số hoặc OOM giữ nguyên khóa còn sống, thứ tự LRU và WATCH. AOF và bản sao nhận giá trị cuối kèm hạn tuyệt đối. Nếu mất kết nối sau khi gửi lệnh, thử lại có thể cộng hai lần.
 
 ## Đọc và ghi nhiều khóa
 

@@ -190,18 +190,28 @@ class Store:
             self._remove(self.root.next, track=True)
             self.evicted += 1
 
-    def put(self, key: bytes, value: Value, *, replay: bool = False) -> None:
+    def put(
+        self, key: bytes, value: Value, *, replay: bool = False, now: int | None = None
+    ) -> None:
         terms = analyze(value.data) if value.doc else None
-        self._put(key, value, terms, replay=replay)
+        self._put(key, value, terms, replay=replay, now=now)
 
-    def _put(self, key: bytes, value: Value, terms: Counter[str] | None, *, replay: bool) -> None:
+    def _put(
+        self,
+        key: bytes,
+        value: Value,
+        terms: Counter[str] | None,
+        *,
+        replay: bool,
+        now: int | None = None,
+    ) -> None:
         cost = _cost(key, value, terms)
         if cost > self.budget and not replay:
             raise CommandError("OOM value exceeds maxmemory")
         if (old := self.nodes.get(key)) is not None:
             self._remove(old, track=False)
         if not replay:
-            self._reserve(cost)
+            self._reserve(cost, now=now)
             self.changes[key] = value
         node = Node(key, value, cost)
         node.append_to(self.root)

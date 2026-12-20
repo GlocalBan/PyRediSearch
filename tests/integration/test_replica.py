@@ -60,6 +60,15 @@ async def test_snapshot_delta_expiry_and_reconnect(tmp_path: Path, dedicated: bo
             assert await a.mset({"left": "5", "right": "6"})
             await eventually(lambda: repl.offset == offset + 2)
             assert await b.mget("right", "left") == [b"6", b"5"]
+            for command in ("INCR", "DECR", "INCRBY", "DECRBY"):
+                args = ("n", "3") if command.endswith("BY") else ("n",)
+                with pytest.raises(ReadOnlyError):
+                    await read(command, *args)
+            assert await a.set("n", "10", ex=60)
+            assert await a.incrby("n", 2) == 12
+            await eventually(lambda: repl.offset == primary.db.replication.offset)
+            assert await b.get("n") == b"12"
+            assert await read("PEXPIRETIME", "n") == await write("PEXPIRETIME", "n")
             await a.set("once", "v")
             assert await a.getdel("once") == b"v"
             assert await a.getex("keep", ex=60) == b"before"

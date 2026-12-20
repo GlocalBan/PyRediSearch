@@ -34,6 +34,7 @@ SYNTAX = "ERR syntax error"
 # Counts exclude the command name. Key lengths are checked before any mutation.
 EXPIRE_UNITS = {b"EXPIRE": b"EX", b"PEXPIRE": b"PX", b"EXPIREAT": b"EXAT", b"PEXPIREAT": b"PXAT"}
 TTL_READS = {b"TTL", b"PTTL", b"EXPIRETIME", b"PEXPIRETIME"}
+COUNTERS = {b"INCR": (1, 1), b"DECR": (1, 1), b"INCRBY": (2, 2), b"DECRBY": (2, 2)}
 BATCH_WRITES = {b"MSET", b"MSETNX"}
 ARITIES = {
     b"AUTH": (1, 2),
@@ -51,6 +52,7 @@ ARITIES = {
     b"SET": (2, 6),
     b"GET": (1, 1),
     b"MGET": (1, 255),
+    **COUNTERS,
     **dict.fromkeys(BATCH_WRITES, (2, 254)),
     b"GETDEL": (1, 1),
     b"GETEX": (1, 3),
@@ -81,6 +83,7 @@ WRITES = {
     b"DEL",
     *EXPIRE_UNITS,
     *BATCH_WRITES,
+    *COUNTERS,
 }
 
 
@@ -124,6 +127,18 @@ def number(raw: bytes) -> int:
     value = int(raw)
     if not -(1 << 63) <= value < 1 << 63:
         raise CommandError("ERR integer out of range")
+    return value
+
+
+def counter_number(raw: bytes) -> int:
+    # Redis accepts a canonical decimal representation, including zero but not -0.
+    invalid = "ERR value is not an integer or out of range"
+    try:
+        value = number(raw)
+    except CommandError:
+        raise CommandError(invalid) from None
+    if raw != str(value).encode():
+        raise CommandError(invalid)
     return value
 
 
@@ -195,6 +210,23 @@ class Database:
         if not -(1 << 63) <= result < 1 << 63:
             raise CommandError("ERR invalid expire time")
         return result
+
+    def counter(self, cmd: bytes, args: Request) -> bytes:
+        delta = counter_number(args[1]) if len(args) == 2 else 1
+        if cmd in (b"DECR", b"DECRBY"):
+            if delta == -(1 << 63):
+                raise CommandError("ERR decrement would overflow")
+            delta = -delta
+        key = args[0]
+        now = self.store.clock()
+        old = self.store.get(key, now=now)
+        if old and old.doc:
+            raise CommandError(WRONG_TYPE)
+        result = (counter_number(old.data) if old else 0) + delta
+        if not -(1 << 63) <= result < 1 << 63:
+            raise CommandError("ERR increment or decrement would overflow")
+        self.store.put(key, Value(str(result).encode(), until=old.until if old else 0), now=now)
+        return integer(result)
 
     def get_strings(self, keys: Request) -> Reply:
         store = self.store
@@ -523,6 +555,8 @@ class Database:
                 return integer(int(s.delete(args[0], now=now)))
             case b"SET":
                 return self.set_string(args)
+            case _ if cmd in COUNTERS:
+                return self.counter(cmd, args)
             case b"MGET":
                 return self.get_strings(args)
             case b"MSET" | b"MSETNX":
