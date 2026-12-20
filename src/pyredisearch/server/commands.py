@@ -58,7 +58,7 @@ ARITIES = {
     b"GETEX": (1, 3),
     b"DEL": (1, 255),
     b"EXISTS": (1, 255),
-    **dict.fromkeys(EXPIRE_UNITS, (2, 3)),
+    **dict.fromkeys(EXPIRE_UNITS, (2, 255)),
     **dict.fromkeys(TTL_READS, (1, 1)),
     b"PERSIST": (1, 1),
     b"DBSIZE": (0, 0),
@@ -292,9 +292,13 @@ class Database:
         key = args[0]
         now = self.store.clock()
         until = self.deadline(args[1], EXPIRE_UNITS[cmd], now=now)
-        if len(args) == 3:
-            option = args[2].upper()
-            if option not in (b"NX", b"XX", b"GT", b"LT"):
+        if len(args) > 2:
+            options = {raw.upper() for raw in args[2:]}
+            if (
+                not options <= {b"NX", b"XX", b"GT", b"LT"}
+                or (b"NX" in options and len(options) > 1)
+                or (b"GT" in options and b"LT" in options)
+            ):
                 raise CommandError(SYNTAX)
             current = self.store.get(key, now=now)
             if current is None:
@@ -302,10 +306,10 @@ class Database:
             old = current.until
             # A persistent key has an infinite deadline for GT and LT.
             if (
-                (option == b"NX" and old)
-                or (option == b"XX" and not old)
-                or (option == b"GT" and (not old or until <= old))
-                or (option == b"LT" and old and until >= old)
+                (b"NX" in options and old)
+                or (b"XX" in options and not old)
+                or (b"GT" in options and (not old or until <= old))
+                or (b"LT" in options and old and until >= old)
             ):
                 return integer(0)
         return integer(int(self.store.expire(key, until, now=now)))

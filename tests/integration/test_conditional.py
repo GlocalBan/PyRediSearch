@@ -380,3 +380,26 @@ def test_noncanonical_expiry_never_mutates_a_key(request_args: tuple[bytes, ...]
     assert db.execute(writer, request_args).startswith(b"-ERR")
     assert db.store.get(b"k") == original
     assert not db.store.changes and not watcher.dirty
+
+
+@pytest.mark.parametrize("command", [b"EXPIRE", b"PEXPIRE", b"EXPIREAT", b"PEXPIREAT"])
+def test_combined_expiry_options_validate_before_state_changes(command: bytes) -> None:
+    db = Database(Store(clock=lambda: 1))
+    writer, watcher = Session(), Session()
+
+    def apply(amount: bytes, *options: bytes) -> bytes:
+        return db.execute(writer, (command, b"k", amount, *options))
+
+    db.store.put(b"k", Value(b"value"))
+    db.store.take_changes()
+    assert db.execute(watcher, (b"WATCH", b"k")) == OK
+    assert apply(b"2", b"lt", b"XX") == b":0\r\n"
+    for options in [(b"nx", b"xx"), (b"GT", b"NX"), (b"lt", b"NX"), (b"GT", b"LT"), (b"XX", b"?")]:
+        assert apply(b"0", *options).startswith(b"-ERR")
+    assert not watcher.dirty and not db.store.take_changes()
+    assert apply(b"4", b"nx", b"NX") == b":1\r\n"
+    assert watcher.dirty
+    assert apply(b"4", b"GT", b"XX") == b":0\r\n"
+    assert apply(b"5", b"XX", b"gt", b"XX") == b":1\r\n"
+    assert apply(b"0", b"XX", b"LT") == b":1\r\n"
+    assert db.store.take_changes() == ((b"k", None),)

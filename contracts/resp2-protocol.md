@@ -88,7 +88,7 @@ SET, các lệnh đặt và đọc hạn, DEL, FT.DEL, WATCH và EXISTS lấy m�
 
 Mọi tham số thời hạn của SET, GETEX, FT.ADD và các lệnh đặt hạn dùng số nguyên thập phân có dấu 64 bit. Không nhận dấu cộng, số 0 thừa ở đầu hay `-0`. Khi sai định dạng, giữ nguyên giá trị và hạn cũ.
 
-Bốn lệnh [đặt hạn](https://redis.io/docs/latest/commands/expire/) nhận tối đa một điều kiện. `NX` cần khóa đang tồn tại và chưa có hạn, `XX` cần khóa đang có hạn. `GT` chỉ cho phép dời hạn muộn hơn, `LT` chỉ cho phép dời hạn sớm hơn. Khi so sánh, khóa chưa có hạn được xem là sống vô thời hạn. Hai mốc bằng nhau không thỏa GT hoặc LT.
+Bốn lệnh [đặt hạn](https://redis.io/docs/latest/commands/expire/) cho phép kết hợp `XX` với `GT` hoặc `LT` theo cả hai thứ tự. Lặp cùng điều kiện có tác dụng như ghi một lần. Không kết hợp `NX` với điều kiện khác hoặc `GT` với `LT`. `NX` cần khóa đang tồn tại và chưa có hạn, `XX` cần khóa đang có hạn. `GT` chỉ cho phép dời hạn muộn hơn, `LT` chỉ cho phép dời hạn sớm hơn. Khi so sánh, khóa chưa có hạn được xem là sống vô thời hạn. Hai mốc bằng nhau không thỏa GT hoặc LT.
 
 Trả 0 khi khóa không tồn tại hoặc không thỏa điều kiện, trả 1 khi đã đặt hạn hoặc xóa khóa vì hạn mới đã đến. `PERSIST` bỏ hạn, giữ nguyên giá trị và chỉ mục. Lệnh không đổi hạn do điều kiện không thỏa không sinh hiệu ứng AOF và không làm bẩn WATCH. Các lệnh này áp dụng cho cả chuỗi lẫn tài liệu.
 
