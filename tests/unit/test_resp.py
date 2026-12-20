@@ -130,3 +130,27 @@ def test_segmented_bulk_arrays_match_contiguous_encoding(width: int) -> None:
         assert b"".join(blocks) == expected
         if width >= resp.WRITE_CHUNK:
             assert any(isinstance(block, memoryview) and block.obj is body for block in blocks)
+
+
+@pytest.mark.parametrize("size", [0, 9, 10, 255, 256, 257])
+def test_short_headers_and_bulk_boundary_at_every_split(size: int) -> None:
+    commands = [(b"ECHO", bytes(i % 256 for i in range(size))), (b"PING",)]
+    wire = b"".join(map(encode, commands))
+    for split in range(1, len(wire)):
+        parser = Parser()
+        parsed = []
+        for block in (wire[:split], wire[split:]):
+            parser.feed(block)
+            while (request := parser.pop()) is not None:
+                parsed.append(request)
+            parser.compact()
+        assert parsed == commands
+
+
+@pytest.mark.parametrize("digit", [b"/", b":", b" ", b"\xff"])
+def test_single_digit_header_rejects_non_decimal_bytes(digit: bytes) -> None:
+    for prefix in (b"*", b"*1\r\n$"):
+        wire = prefix + digit + b"\r\n"
+        for width in (1, len(wire)):
+            with pytest.raises(ProtocolError):
+                chunks(wire, width)

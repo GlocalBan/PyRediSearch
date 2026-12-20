@@ -123,6 +123,13 @@ class Parser:
             return None
         if self.buf[pos] != marker:
             raise ProtocolError
+        # Most array counts and short keys have a single decimal digit.
+        if pos + 4 <= len(self.buf) and self.buf[pos + 2] == 13 and self.buf[pos + 3] == 10:
+            digit = self.buf[pos + 1] - 48
+            if not 0 <= digit <= 9:
+                raise ProtocolError
+            self.pos = pos + 4
+            return digit
         end = self.buf.find(b"\r\n", pos + 1, pos + 12)
         if end < 0:
             partial = self.buf[pos + 1 :]
@@ -167,8 +174,13 @@ class Parser:
                 return None
             if self.buf[end] != 13 or self.buf[end + 1] != 10:
                 raise ProtocolError
-            with memoryview(self.buf) as view:
-                self.args.append(bytes(view[self.pos : end]))
+            # A direct slice is cheaper for short arguments. Bound the extra
+            # temporary copy and keep a single payload allocation for large bulks.
+            if self.size <= 256:
+                self.args.append(bytes(self.buf[self.pos : end]))
+            else:
+                with memoryview(self.buf) as view:
+                    self.args.append(bytes(view[self.pos : end]))
             self.size = -1
             self.pos = end + 2
             self.remaining -= 1

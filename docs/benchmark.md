@@ -225,3 +225,14 @@ Chạy `uv run python -m benchmarks.run --fsync always --runs 3` trên cùng má
 Ở pipeline 4, thông lượng giảm khoảng 2%. p95 của lô 4 và 16 tăng dù p99 giảm. Thời gian trung vị khởi động và phát lại 100.000 bản ghi tăng từ 383,0 lên 392,9 ms. Ba lượt trên máy dùng chung chưa đủ để tách ảnh hưởng của lịch CPU, cache hệ điều hành và độ trễ thiết bị.
 
 Phần tìm kiếm dùng một client, 50.000 tài liệu, 10 lượt làm nóng và 120 mẫu cho mỗi câu hỏi. Truy vấn `python` khớp cả 50.000 tài liệu và lấy 10 kết quả có điểm. p95 giảm từ 13,595 xuống 4,555 ms. Đây là trường hợp mỗi tài liệu chứa từ đó đúng một lần. Xem mục trên để đối chiếu với tần suất thay đổi.
+
+### RESP2 với khóa ngắn
+
+So với b8ff977, bộ phân tích đọc trực tiếp độ dài một chữ số và dùng lát cắt cho đối số tối đa 256 byte. Đo bằng `benchmarks.run.load(port, 50, depth, 2048)`, mỗi lượt khởi động máy chủ riêng với AOF mới và fsync always. Sáu cặp lượt trên loopback, đổi thứ tự hai phiên bản sau mỗi cặp. Bảng ghi trung vị thông lượng và trung vị các phân vị độ trễ mỗi lô, 102.400 lệnh mỗi lượt.
+
+| Pipeline | Lệnh/s trước | Lệnh/s sau | p95 trước (ms) | p95 sau (ms) | p99 trước (ms) | p99 sau (ms) |
+|---:|---:|---:|---:|---:|---:|---:|
+| 4 | 66.669 | 77.538 | 4,697 | 3,661 | 8,115 | 5,741 |
+| 16 | 97.814 | 104.936 | 11,263 | 10,697 | 18,508 | 17,490 |
+
+Máy dùng chung có biến động. Trong lần đo ban đầu chạy riêng từng phiên bản ba lượt với 1.024 lệnh mỗi client, p95 pipeline 4 tăng từ 3,663 lên 3,978 ms. Cần đo lại trên tải thực tế trước khi chọn độ sâu pipeline.
