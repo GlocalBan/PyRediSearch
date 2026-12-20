@@ -10,6 +10,7 @@ import pytest
 
 from pyredisearch import backup
 from pyredisearch.persistence.codec import MAGIC, encode
+from pyredisearch.persistence.disk import sync_directory
 from pyredisearch.protocol.sync import END, OFFSET, manifest
 from pyredisearch.storage.store import Value
 
@@ -200,3 +201,72 @@ def test_reserved_output_names_preserve_recoverable_input(
     source.rename(path)
     assert backup.restore(path, source, 1024, DIGEST)["keys"] == 1
     assert source.read_bytes() == path.read_bytes() == IMAGE
+
+
+@pytest.mark.parametrize("restore", [False, True])
+def test_replaced_temporary_name_is_not_published_or_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, restore: bool
+) -> None:
+    source, dest = tmp_path / "source", tmp_path / "copy"
+    source.write_bytes(IMAGE)
+    verify = backup.check
+
+    def replace_temp(stream: BinaryIO, budget: int, expected: str | None) -> dict[str, int | str]:
+        report = verify(stream, budget, expected)
+        temp = next(tmp_path.glob(".pyraof-*"))
+        temp.rename(tmp_path / "verified")
+        temp.write_bytes(b"z" * len(IMAGE))
+        return report
+
+    monkeypatch.setattr(backup, "download", write_image)
+    monkeypatch.setattr(backup, "check", replace_temp)
+    with pytest.raises(OSError, match="changed"):
+        if restore:
+            backup.restore(source, dest, 1024, DIGEST)
+        else:
+            backup.create(dest, 6379, 1024)
+    assert not dest.exists()
+    assert next(tmp_path.glob(".pyraof-*")).read_bytes() == b"z" * len(IMAGE)
+    assert (tmp_path / "verified").read_bytes() == source.read_bytes() == IMAGE
+
+
+@pytest.mark.parametrize("replace", [False, True])
+def test_backup_does_not_confirm_changed_destination(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replace: bool
+) -> None:
+    dest = tmp_path / "copy"
+    monkeypatch.setattr(backup, "download", write_image)
+
+    def change(path: Path) -> None:
+        if replace:
+            path.rename(tmp_path / "verified")
+            path.write_bytes(b"z" * len(IMAGE))
+        else:
+            path.write_bytes(MAGIC)
+        sync_directory(path)
+
+    monkeypatch.setattr(backup, "sync_directory", change)
+    with pytest.raises(OSError, match="changed"):
+        backup.create(dest, 6379, 1024)
+    assert dest.read_bytes() == (b"z" * len(IMAGE) if replace else MAGIC)
+
+
+def test_restore_rechecks_image_after_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source, dest = tmp_path / "saved", tmp_path / "restored"
+    source.write_bytes(IMAGE)
+    verify = backup.check
+
+    def alter(stream: BinaryIO, budget: int, expected: str | None) -> dict[str, int | str]:
+        report = verify(stream, budget, expected)
+        stream.seek(0)
+        stream.write(MAGIC + encode(((b"key", Value(b"z")),)))
+        stream.flush()
+        os.utime(stream.fileno(), (1, 1))
+        return report
+
+    monkeypatch.setattr(backup, "check", alter)
+    with pytest.raises(OSError, match="changed"):
+        backup.restore(source, dest, 1024)
+    assert list(tmp_path.iterdir()) == [source]

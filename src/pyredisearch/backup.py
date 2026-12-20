@@ -9,8 +9,8 @@ import os
 import ssl
 import stat
 import tempfile
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
+from contextlib import suppress
 from pathlib import Path
 from typing import BinaryIO
 
@@ -83,20 +83,47 @@ def check(stream: BinaryIO, budget: int, expected: str | None) -> dict[str, int 
     }
 
 
-@contextmanager
-def _new_image(path: Path) -> Iterator[BinaryIO]:
+def _check_image(path: Path, verified: os.stat_result, *, before_link: bool) -> None:
+    current = path.lstat()
+    # Creating and removing hard links changes ctime, but not mtime.
+    if (
+        not os.path.samestat(verified, current)
+        or current.st_nlink != 1
+        or current.st_size != verified.st_size
+        or current.st_mtime_ns != verified.st_mtime_ns
+        or (before_link and current.st_ctime_ns != verified.st_ctime_ns)
+    ):
+        raise OSError("backup image changed during publication")
+
+
+def _new_image(
+    path: Path, budget: int, write: Callable[[BinaryIO], tuple[int | None, str]]
+) -> dict[str, int | str]:
     """Only publish a closed, verified file. Never replace an existing name."""
     validate_destination(path)
     if os.path.lexists(path):
         raise FileExistsError("File exists")
-    fd, temp = tempfile.mkstemp(dir=path.parent, prefix=".pyraof-")
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".pyraof-")
+    temp = Path(name)
+    identity = None
     try:
         with os.fdopen(fd, "w+b") as stream:
-            yield stream
+            identity = os.fstat(fd)
+            offset, digest = write(stream)
+            sync(stream)
+            verified = os.fstat(fd)
+            report = check(stream, budget, digest)
+        _check_image(temp, verified, before_link=True)
         os.link(temp, path)
     finally:
-        os.unlink(temp)
+        with suppress(FileNotFoundError):
+            if identity is not None and os.path.samestat(identity, temp.lstat()):
+                temp.unlink()
     sync_directory(path)
+    _check_image(path, verified, before_link=False)
+    if offset is not None:
+        report["offset"] = offset
+    return report
 
 
 def _open_input(name: str, flags: int) -> int:
@@ -113,7 +140,7 @@ def _open_input(name: str, flags: int) -> int:
 def restore(
     source: Path, path: Path, budget: int, expected: str | None = None
 ) -> dict[str, int | str]:
-    with _new_image(path) as stream:
+    def copy(stream: BinaryIO) -> tuple[None, str]:
         checksum = hashlib.sha256()
         with open(source, "rb", opener=_open_input) as original:
             before = _version(original)
@@ -125,9 +152,9 @@ def restore(
         digest = checksum.hexdigest()
         if expected is not None and digest != expected.lower():
             raise ValueError("SHA-256 digest mismatch")
-        sync(stream)
-        report = check(stream, budget, digest)
-    return report
+        return None, digest
+
+    return _new_image(path, budget, copy)
 
 
 def create(
@@ -138,11 +165,10 @@ def create(
     *,
     tls: ssl.SSLContext | None = None,
 ) -> dict[str, int | str]:
-    with _new_image(path) as stream:
-        offset, expected = asyncio.run(download(stream, port, budget, token, tls=tls))
-        sync(stream)
-        report = check(stream, budget, expected)
-    return {**report, "offset": offset}
+    def save(stream: BinaryIO) -> tuple[int, str]:
+        return asyncio.run(download(stream, port, budget, token, tls=tls))
+
+    return _new_image(path, budget, save)
 
 
 def main() -> None:
