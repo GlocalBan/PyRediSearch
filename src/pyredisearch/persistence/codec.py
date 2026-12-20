@@ -31,6 +31,9 @@ def encode(effects: Effects) -> bytes:
             crc = zlib.crc32(data, zlib.crc32(prefix))
             return b"".join((HEADER.pack(n, n ^ MASK, crc), prefix, data))
 
+    # Coalesce small effects (including LRU tombstones), but reference large
+    # immutable values directly until the final join.
+    parts: list[bytes | bytearray] = []
     out = bytearray()
     for key, value in effects:
         if value is None:
@@ -39,7 +42,22 @@ def encode(effects: Effects) -> bytes:
             out.extend(OP.pack(2 if value.doc else 1, len(key), len(value.data), value.until))
         out.extend(key)
         if value is not None:
-            out.extend(value.data)
+            if len(value.data) >= 64 << 10:
+                parts.extend((out, value.data))
+                out = bytearray()
+            else:
+                out.extend(value.data)
+    if parts:
+        if out:
+            parts.append(out)
+        n = sum(map(len, parts))
+        if n > MAX_RECORD:
+            raise ValueError("invalid record size")
+        crc = 0
+        for part in parts:
+            crc = zlib.crc32(part, crc)
+        parts.insert(0, HEADER.pack(n, n ^ MASK, crc))
+        return b"".join(parts)
     n = len(out)
     if not 0 < n <= MAX_RECORD:
         raise ValueError("invalid record size")

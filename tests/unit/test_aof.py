@@ -669,3 +669,38 @@ def test_rewrite_checks_both_names_at_handover(
         assert path.stat().st_nlink == 1
     finally:
         disk.close()
+
+
+def test_large_transaction_preserves_frame_and_checksums_bodies_in_place(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pyredisearch.persistence.codec import HEADER, MASK, OP, decode
+
+    a = b"a" * (64 << 10)
+    b = b"b" * (1 << 20)
+    effects = ((b"a", Value(a, True, 42)), (b"d", None), (b"s", Value(b"x")), (b"b", Value(b)))
+    payload = (
+        OP.pack(2, 1, len(a), 42)
+        + b"a"
+        + a
+        + OP.pack(0, 1, 0, 0)
+        + b"d"
+        + OP.pack(1, 1, 1, 0)
+        + b"sx"
+        + OP.pack(1, 1, len(b), 0)
+        + b"b"
+        + b
+    )
+    checksum = zlib.crc32
+    crc = checksum(payload)
+    seen: list[bytes | bytearray] = []
+
+    def observe(data: bytes | bytearray, seed: int = 0) -> int:
+        if data is a or data is b:
+            seen.append(data)
+        return checksum(data, seed)
+
+    monkeypatch.setattr(zlib, "crc32", observe)
+    assert encode(effects) == HEADER.pack(len(payload), len(payload) ^ MASK, crc) + payload
+    assert seen == [a, b]
+    assert decode(payload, crc) == effects
