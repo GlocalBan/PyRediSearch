@@ -356,3 +356,27 @@ def test_expiry_and_lru_admission_use_the_same_clock(
     assert dict(store.take_changes()) == {b"a": None, b"k": expected}
     assert store.evicted == 1 and store.expired == 0
     assert store.get(b"b") is None and store.expired == 1
+
+
+@pytest.mark.parametrize(
+    "request_args",
+    [
+        (b"EXPIRE", b"k", b"-0"),
+        (b"PEXPIRE", b"k", b"00"),
+        (b"EXPIREAT", b"k", b"01"),
+        (b"PEXPIREAT", b"k", b"-01"),
+        (b"SET", b"k", b"overwrite", b"EX", b"01"),
+        (b"GETEX", b"k", b"PXAT", b"01"),
+        (b"FT.ADD", b"k", b"text", b"EX", b"01"),
+    ],
+)
+def test_noncanonical_expiry_never_mutates_a_key(request_args: tuple[bytes, ...]) -> None:
+    db = Database(Store(clock=lambda: 1000))
+    writer, watcher = Session(), Session()
+    original = Value(b"original", until=5000)
+    db.store.put(b"k", original)
+    db.store.take_changes()
+    assert db.execute(watcher, (b"WATCH", b"k")) == OK
+    assert db.execute(writer, request_args).startswith(b"-ERR")
+    assert db.store.get(b"k") == original
+    assert not db.store.changes and not watcher.dirty

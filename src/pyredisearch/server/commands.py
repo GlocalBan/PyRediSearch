@@ -130,7 +130,7 @@ def number(raw: bytes) -> int:
     return value
 
 
-def counter_number(raw: bytes) -> int:
+def redis_integer(raw: bytes) -> int:
     # Redis accepts a canonical decimal representation, including zero but not -0.
     invalid = "ERR value is not an integer or out of range"
     try:
@@ -203,7 +203,7 @@ class Database:
     def deadline(
         self, duration: bytes, unit: bytes, *, positive: bool = False, now: int | None = None
     ) -> int:
-        amount = number(duration)
+        amount = redis_integer(duration)
         if positive and amount <= 0:
             raise CommandError("ERR invalid expire time")
         result = amount * (1000 if unit in (b"EX", b"EXAT") else 1)
@@ -214,7 +214,7 @@ class Database:
         return result
 
     def counter(self, cmd: bytes, args: Request) -> bytes:
-        delta = counter_number(args[1]) if len(args) == 2 else 1
+        delta = redis_integer(args[1]) if len(args) == 2 else 1
         if cmd in (b"DECR", b"DECRBY"):
             if delta == -(1 << 63):
                 raise CommandError("ERR decrement would overflow")
@@ -224,7 +224,7 @@ class Database:
         old = self.store.get(key, now=now)
         if old and old.doc:
             raise CommandError(WRONG_TYPE)
-        result = (counter_number(old.data) if old else 0) + delta
+        result = (redis_integer(old.data) if old else 0) + delta
         if not -(1 << 63) <= result < 1 << 63:
             raise CommandError("ERR increment or decrement would overflow")
         self.store.put(key, Value(str(result).encode(), until=old.until if old else 0), now=now)
